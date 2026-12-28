@@ -4,10 +4,12 @@ const SUPABASE_SESSION_KEY = "trackly-supabase-session-v1";
 const FX_CACHE_KEY = "trackly-fx-rates-v1";
 const PREFERRED_CURRENCY_KEY = "trackly-preferred-currency-v1";
 const BASE_CURRENCY = "IDR";
+const TOTAL_BUDGET_CATEGORY = "__monthly_total__";
+const NET_BALANCE_THRESHOLD_CATEGORY = "__net_balance_threshold__";
 const iconByCategory = {
-  Makanan: ["food", "◔"], Transportasi: ["transport", "↗"], Belanja: ["shopping", "◇"],
-  Tagihan: ["bill", "▤"], Gaji: ["salary", "↙"], Hiburan: ["fun", "☆"],
-  Kesehatan: ["health", "✚"], Lainnya: ["other", "·"]
+  Makanan: ["food", "🍽️"], Transportasi: ["transport", "🚗"], Belanja: ["shopping", "🛒"],
+  Tagihan: ["bill", "🧾"], Gaji: ["salary", "💵"], Hiburan: ["fun", "🎬"],
+  Kesehatan: ["health", "💊"], Lainnya: ["other", "📦"]
 };
 const commonCurrencies = ["IDR","USD","EUR","JPY","GBP","CNY","MYR","SGD","AUD","CAD","CHF","HKD","KRW","INR","THB","PHP","VND","NZD","ZAR","BRL","MXN","TRY"];
 const commonCurrencySet = new Set(commonCurrencies);
@@ -54,6 +56,8 @@ function loadState() {
     if (saved && Array.isArray(saved.transactions) && saved.budgets) {
       return {
         ...saved,
+        monthlyBudget: Number.isFinite(Number(saved.monthlyBudget)) && Number(saved.monthlyBudget) > 0 ? Number(saved.monthlyBudget) : null,
+        netBalanceThreshold: Number.isFinite(Number(saved.netBalanceThreshold)) && Number(saved.netBalanceThreshold) > 0 ? Number(saved.netBalanceThreshold) : null,
         notifications: Array.isArray(saved.notifications) ? saved.notifications : [],
         profile: {
           email: "",
@@ -68,6 +72,8 @@ function loadState() {
     if (legacy && Array.isArray(legacy.transactions) && legacy.budgets) {
       const migrated = {
         ...legacy,
+        monthlyBudget: null,
+        netBalanceThreshold: null,
         notifications: [],
         profile: { name: "Pengguna Trackly", email: "", avatar: "" },
         currency: preferredCurrency() || (commonCurrencySet.has(legacy.currency) ? legacy.currency : "IDR")
@@ -78,7 +84,7 @@ function loadState() {
   } catch (error) {
     console.warn("Data tersimpan tidak dapat dibaca; menggunakan data awal.", error);
   }
-  return { transactions: [], budgets: { ...defaultBudgets }, notifications: [], profile: { name: "Pengguna Trackly", email: "", avatar: "" }, currency: preferredCurrency() || "IDR" };
+  return { transactions: [], budgets: { ...defaultBudgets }, monthlyBudget: null, netBalanceThreshold: null, notifications: [], profile: { name: "Pengguna Trackly", email: "", avatar: "" }, currency: preferredCurrency() || "IDR" };
 }
 function persist() {
   const key = supabaseSession?.user?.id ? `trackly-cloud-cache-${supabaseSession.user.id}` : STORAGE_KEY;
@@ -134,9 +140,13 @@ async function loadCloudState() {
     cloudRequest("notifications?select=id,message,created_at,read&order=created_at.desc&limit=30")
   ]);
   localStateBeforeCloud = loadState();
+  const monthlyBudgetRecord = budgets.find(item => item.category === TOTAL_BUDGET_CATEGORY);
+  const netBalanceThresholdRecord = budgets.find(item => item.category === NET_BALANCE_THRESHOLD_CATEGORY);
   state = {
     transactions: transactions.map(item => ({ ...item, amount: Number(item.amount) })),
-    budgets: { ...defaultBudgets, ...Object.fromEntries(budgets.map(item => [item.category, Number(item.amount)])) },
+    budgets: { ...defaultBudgets, ...Object.fromEntries(budgets.filter(item => ![TOTAL_BUDGET_CATEGORY, NET_BALANCE_THRESHOLD_CATEGORY].includes(item.category)).map(item => [item.category, Number(item.amount)])) },
+    monthlyBudget: Number(monthlyBudgetRecord?.amount) > 0 ? Number(monthlyBudgetRecord.amount) : localStateBeforeCloud.monthlyBudget,
+    netBalanceThreshold: Number(netBalanceThresholdRecord?.amount) > 0 ? Number(netBalanceThresholdRecord.amount) : localStateBeforeCloud.netBalanceThreshold,
     notifications,
     profile: profiles[0]
       ? { name: profiles[0].display_name, email: profiles[0].email || "", avatar: profiles[0].avatar || "" }
@@ -150,11 +160,14 @@ async function loadCloudState() {
   renderTransactions();
   renderNotifications();
   updateDatabaseStatus();
+  await evaluateLowBalanceAlerts();
 }
 function hasLocalData(candidate) {
   return candidate.transactions.length > 0 ||
     candidate.profile.name !== "Pengguna Trackly" ||
     Boolean(candidate.profile.email || candidate.profile.avatar) ||
+    candidate.monthlyBudget !== null ||
+    candidate.netBalanceThreshold !== null ||
     Object.entries(candidate.budgets).some(([category, amount]) => defaultBudgets[category] !== amount);
 }
 async function saveCloudNotification(message) {
@@ -169,6 +182,76 @@ async function saveCloudNotification(message) {
   persist();
   renderNotifications();
 }
+function hasCurrentMonthAlert(prefix) {
+  return state.notifications.some(item => {
+    if (!item.message.startsWith(prefix)) return false;
+    const createdAt = new Date(item.created_at);
+    return createdAt.getMonth() === today.getMonth() && createdAt.getFullYear() === today.getFullYear();
+  });
+}
+function recordLocalNotification(message) {
+  state.notifications.unshift({ id: crypto.randomUUID(), message, created_at: new Date().toISOString(), read: false });
+  state.notifications = state.notifications.slice(0, 30);
+  persist();
+  renderNotifications();
+}
+async function sendPushToDevices(message) {
+  if (!supabaseSession || !supabaseConfig?.vapidPublicKey) return;
+  const token = await validAccessToken();
+  const response = await fetch(`${supabaseConfig.url}/functions/v1/send-push`, {
+    method: "POST",
+    headers: {
+      apikey: supabaseConfig.anonKey,
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+      title: "Peringatan keuangan Trackly",
+      body: message,
+      url: new URL("./", location.href).href,
+      tag: `${message.startsWith("Peringatan anggaran menipis:") ? "budget" : "balance"}-${today.getFullYear()}-${today.getMonth() + 1}`
+    })
+  });
+  const responseText = await response.text();
+  if (!response.ok) throw new Error(responseText || response.statusText || "Layanan push gagal.");
+}
+async function createAlertNotification(message) {
+  if (supabaseSession) {
+    try {
+      await saveCloudNotification(message);
+    } catch (error) {
+      recordLocalNotification(message);
+      showToast(`Peringatan tersimpan di perangkat ini; sinkronisasi gagal: ${error.message}`);
+    }
+    if (supabaseConfig?.vapidPublicKey) {
+      try {
+        await sendPushToDevices(message);
+      } catch (error) {
+        showToast(`Peringatan tersimpan, tetapi push gagal: ${error.message}`);
+      }
+    }
+    return;
+  }
+  recordLocalNotification(message);
+  showToast(message);
+}
+async function evaluateLowBalanceAlerts() {
+  const items = monthTransactions();
+  if (!items.length) return;
+  const income = items.filter(item => item.type === "income").reduce((sum, item) => sum + Number(item.amount), 0);
+  const expense = items.filter(item => item.type === "expense").reduce((sum, item) => sum + Number(item.amount), 0);
+  const period = new Intl.DateTimeFormat("id-ID", { month: "long", year: "numeric" }).format(today);
+  const budgetPrefix = "Peringatan anggaran menipis:";
+  if (state.monthlyBudget > 0 && expense > 0 && state.monthlyBudget - expense <= state.monthlyBudget * 0.1 && !hasCurrentMonthAlert(budgetPrefix)) {
+    const remaining = Math.max(0, state.monthlyBudget - expense);
+    await createAlertNotification(`${budgetPrefix} sisa anggaran ${money(remaining)} untuk ${period}.`);
+  }
+  const balancePrefix = "Peringatan saldo bersih:";
+  const netBalance = income - expense;
+  if (state.netBalanceThreshold > 0 && netBalance <= state.netBalanceThreshold && !hasCurrentMonthAlert(balancePrefix)) {
+    await createAlertNotification(`${balancePrefix} saldo ${money(netBalance)} mencapai batas ${money(state.netBalanceThreshold)} untuk ${period}.`);
+  }
+}
 function updateDatabaseStatus(message) {
   const connected = Boolean(supabaseConfig?.url && supabaseConfig?.anonKey);
   const signedIn = Boolean(supabaseSession?.access_token);
@@ -180,9 +263,128 @@ function updateDatabaseStatus(message) {
   document.querySelector("#clear-supabase-config").classList.toggle("hidden", !connected);
   document.querySelector("#supabase-url").value = supabaseConfig?.url || "";
   document.querySelector("#supabase-anon-key").value = supabaseConfig?.anonKey || "";
+  document.querySelector("#supabase-vapid-public-key").value = supabaseConfig?.vapidPublicKey || "";
   document.querySelector("#supabase-url").disabled = signedIn;
   document.querySelector("#supabase-anon-key").disabled = signedIn;
+  document.querySelector("#supabase-vapid-public-key").disabled = signedIn;
   document.querySelector("#save-supabase-config").disabled = signedIn;
+  renderNotificationSettings();
+  updatePushNotificationControls();
+}
+function renderNotificationSettings() {
+  const field = document.querySelector("#net-balance-threshold");
+  if (document.activeElement !== field) {
+    field.value = state.netBalanceThreshold ? inputAmountFromBase(state.netBalanceThreshold) : "";
+  }
+}
+async function updatePushNotificationControls(message) {
+  const status = document.querySelector("#push-notification-status");
+  const enableButton = document.querySelector("#enable-push-notifications");
+  const disableButton = document.querySelector("#disable-push-notifications");
+  const supported = window.isSecureContext && "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+  const hasPushConfig = Boolean(supabaseConfig?.vapidPublicKey);
+  const signedIn = Boolean(supabaseSession?.access_token);
+  enableButton.classList.remove("hidden");
+  enableButton.disabled = !supported || !hasPushConfig || !signedIn;
+  disableButton.classList.add("hidden");
+  if (!supported) {
+    status.textContent = message || "Browser ini tidak mendukung push; iPhone harus memasang aplikasi ke Layar Utama.";
+    return;
+  }
+  if (!signedIn) {
+    status.textContent = message || "Masuk ke akun Supabase di setiap perangkat agar push dapat dikirim ke semuanya.";
+    return;
+  }
+  try {
+    const registration = await navigator.serviceWorker.ready;
+    const subscription = await registration.pushManager.getSubscription();
+    if (subscription) {
+      enableButton.classList.add("hidden");
+      disableButton.classList.remove("hidden");
+      status.textContent = message || (Notification.permission === "granted" ? "Push aktif di perangkat ini." : "Langganan push perangkat ini ditemukan.");
+      return;
+    }
+  } catch (error) {
+    status.textContent = `Status push tidak dapat diperiksa: ${error.message}`;
+    return;
+  }
+  if (!hasPushConfig) {
+    status.textContent = message || "Simpan kunci publik VAPID dan konfigurasi Supabase untuk mengaktifkan push.";
+    return;
+  }
+  enableButton.classList.remove("hidden");
+  status.textContent = message || (Notification.permission === "denied" ? "Izin notifikasi diblokir di pengaturan browser." : "Push belum diaktifkan di perangkat ini.");
+}
+function pushKeyBytes(value) {
+  const padding = "=".repeat((4 - value.length % 4) % 4);
+  const base64 = (value + padding).replace(/-/g, "+").replace(/_/g, "/");
+  return Uint8Array.from(atob(base64), character => character.charCodeAt(0));
+}
+async function enablePushNotifications() {
+  if (!supabaseSession) {
+    showToast("Masuk ke akun Supabase di perangkat ini terlebih dahulu.");
+    return;
+  }
+  if (!supabaseConfig?.vapidPublicKey) {
+    showToast("Masukkan kunci publik VAPID pada konfigurasi Supabase.");
+    return;
+  }
+  const button = document.querySelector("#enable-push-notifications");
+  button.disabled = true;
+  try {
+    const permission = await Notification.requestPermission();
+    if (permission !== "granted") {
+      await updatePushNotificationControls(permission === "denied" ? "Izin notifikasi ditolak; ubah izin situs di pengaturan browser." : "Izin notifikasi belum diberikan.");
+      return;
+    }
+    const registration = await navigator.serviceWorker.ready;
+    const subscription = await registration.pushManager.getSubscription() || await registration.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: pushKeyBytes(supabaseConfig.vapidPublicKey)
+    });
+    await cloudRequest("push_subscriptions?on_conflict=user_id,endpoint", {
+      method: "POST",
+      headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+      body: JSON.stringify({
+        user_id: supabaseSession.user.id,
+        endpoint: subscription.endpoint,
+        subscription: subscription.toJSON()
+      })
+    });
+    showToast("Notifikasi perangkat berhasil diaktifkan.");
+    await updatePushNotificationControls();
+  } catch (error) {
+    showToast(`Notifikasi push gagal diaktifkan: ${error.message}`);
+    await updatePushNotificationControls(`Aktivasi push gagal: ${error.message}`);
+  } finally {
+    button.disabled = false;
+  }
+}
+async function disablePushNotifications() {
+  const button = document.querySelector("#disable-push-notifications");
+  button.disabled = true;
+  try {
+    await removeCurrentPushSubscription();
+    showToast("Notifikasi perangkat dinonaktifkan.");
+    await updatePushNotificationControls();
+  } catch (error) {
+    showToast(`Notifikasi push gagal dinonaktifkan: ${error.message}`);
+  } finally {
+    button.disabled = false;
+  }
+}
+async function removeCurrentPushSubscription() {
+  if (!("serviceWorker" in navigator) || !("PushManager" in window)) return;
+  const registration = await navigator.serviceWorker.ready;
+  const subscription = await registration.pushManager.getSubscription();
+  if (!subscription) return;
+  if (supabaseSession) {
+    await cloudRequest(`push_subscriptions?endpoint=eq.${encodeURIComponent(subscription.endpoint)}`, {
+      method: "DELETE",
+      headers: { Prefer: "return=minimal" }
+    });
+  }
+  await subscription.unsubscribe();
 }
 function money(amount, compact = false) {
   if (exchangeRate === null) return "—";
@@ -364,6 +566,9 @@ function populateCurrencyOptions() {
 function updateCurrencyControls() {
   document.querySelector("#currency-prefix").textContent = currencySymbol();
   document.querySelector("#budget-currency-prefix").textContent = currencySymbol();
+  document.querySelector("#total-budget-currency-prefix").textContent = currencySymbol();
+  document.querySelector("#threshold-currency-prefix").textContent = currencySymbol();
+  renderNotificationSettings();
   renderSummary();
   renderTransactions();
   renderBudgets();
@@ -513,12 +718,14 @@ function renderNotifications() {
 function renderBudgets(items = monthTransactions()) {
   const expenseTotals = {};
   items.filter(item => item.type === "expense").forEach(item => expenseTotals[item.category] = (expenseTotals[item.category] || 0) + Number(item.amount));
-  const totalBudget = Object.values(state.budgets).reduce((sum, amount) => sum + Number(amount), 0);
+  const totalBudget = state.monthlyBudget;
+  const hasTotalBudget = Number.isFinite(totalBudget) && totalBudget > 0;
   const spent = Object.values(expenseTotals).reduce((sum, amount) => sum + amount, 0);
-  document.querySelector("#budget-limit").textContent = money(totalBudget);
+  document.querySelector("#budget-limit").textContent = hasTotalBudget ? money(totalBudget) : "Belum diatur";
   document.querySelector("#budget-spent").textContent = money(spent);
-  document.querySelector("#budget-remaining").textContent = money(Math.max(0, totalBudget - spent));
-  document.querySelector("#budget-used-caption").textContent = `${totalBudget ? Math.round(spent / totalBudget * 100) : 0}% dari anggaran`;
+  document.querySelector("#budget-remaining").textContent = hasTotalBudget ? money(Math.max(0, totalBudget - spent)) : "—";
+  document.querySelector("#budget-used-caption").textContent = hasTotalBudget ? `${Math.round(spent / totalBudget * 100)}% dari anggaran` : "Atur total sebelum mencatat transaksi";
+  document.querySelector("#edit-total-budget").textContent = hasTotalBudget ? "Ubah total" : "Atur total";
   document.querySelector("#budget-month").textContent = new Intl.DateTimeFormat("id-ID", { month: "long", year: "numeric" }).format(today);
   document.querySelector("#budget-list").innerHTML = Object.entries(state.budgets).map(([category, limit]) => {
     const used = expenseTotals[category] || 0;
@@ -564,7 +771,9 @@ function showToast(message) {
 }
 const modal = document.querySelector("#transaction-modal");
 const budgetModal = document.querySelector("#budget-modal");
+const totalBudgetModal = document.querySelector("#total-budget-modal");
 function openModal() {
+  if (!requireMonthlyBudget()) return;
   modal.classList.add("open");
   modal.setAttribute("aria-hidden", "false");
   const form = document.querySelector("#transaction-form");
@@ -578,6 +787,27 @@ function closeModal() {
 function closeBudgetModal() {
   budgetModal.classList.remove("open");
   budgetModal.setAttribute("aria-hidden", "true");
+}
+function openTotalBudgetModal() {
+  if (exchangeRate === null) {
+    showToast("Kurs mata uang belum tersedia.");
+    return;
+  }
+  const form = document.querySelector("#total-budget-form");
+  form.elements.amount.value = state.monthlyBudget ? inputAmountFromBase(state.monthlyBudget) : "";
+  totalBudgetModal.classList.add("open");
+  totalBudgetModal.setAttribute("aria-hidden", "false");
+  setTimeout(() => form.elements.amount.focus(), 30);
+}
+function closeTotalBudgetModal() {
+  totalBudgetModal.classList.remove("open");
+  totalBudgetModal.setAttribute("aria-hidden", "true");
+}
+function requireMonthlyBudget() {
+  if (Number.isFinite(state.monthlyBudget) && state.monthlyBudget > 0) return true;
+  showToast("Atur total anggaran bulanan sebelum mencatat pemasukan atau pengeluaran.");
+  openTotalBudgetModal();
+  return false;
 }
 
 document.querySelector("#today-label").textContent = new Intl.DateTimeFormat("id-ID", { weekday: "long", day: "numeric", month: "long", year: "numeric" }).format(today).toUpperCase();
@@ -594,19 +824,74 @@ document.querySelectorAll(".nav-link[data-page]").forEach(button => button.addEv
 document.querySelectorAll("[data-navigate]").forEach(button => button.addEventListener("click", () => navigate(button.dataset.navigate)));
 document.querySelectorAll("[data-open-modal]").forEach(button => button.addEventListener("click", openModal));
 document.querySelector("#currency-select").addEventListener("change", event => changeCurrency(event.currentTarget.value));
+document.querySelector("#save-net-balance-threshold").addEventListener("click", async () => {
+  const input = document.querySelector("#net-balance-threshold").value.trim();
+  let threshold = null;
+  if (input) {
+    const displayAmount = Number(input);
+    if (!Number.isFinite(displayAmount) || displayAmount <= 0) {
+      showToast("Masukkan batas saldo bersih yang valid atau kosongkan untuk menonaktifkannya.");
+      return;
+    }
+    try {
+      threshold = baseAmountFromInput(displayAmount);
+    } catch (error) {
+      showToast(error.message);
+      return;
+    }
+    if (threshold <= 0) {
+      showToast("Batas saldo terlalu kecil untuk mata uang dasar.");
+      return;
+    }
+  }
+  if (supabaseSession) {
+    try {
+      if (threshold === null) {
+        await cloudRequest(`budgets?category=eq.${encodeURIComponent(NET_BALANCE_THRESHOLD_CATEGORY)}`, {
+          method: "DELETE",
+          headers: { Prefer: "return=minimal" }
+        });
+      } else {
+        await cloudRequest("budgets?on_conflict=user_id,category", {
+          method: "POST",
+          headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+          body: JSON.stringify({ user_id: supabaseSession.user.id, category: NET_BALANCE_THRESHOLD_CATEGORY, amount: threshold })
+        });
+      }
+    } catch (error) {
+      showToast(`Batas saldo gagal disinkronkan: ${error.message}`);
+      return;
+    }
+  }
+  state.netBalanceThreshold = threshold;
+  persist();
+  renderNotificationSettings();
+  showToast(threshold === null ? "Peringatan saldo bersih dinonaktifkan." : "Batas peringatan saldo disimpan.");
+  await evaluateLowBalanceAlerts();
+});
+document.querySelector("#enable-push-notifications").addEventListener("click", enablePushNotifications);
+document.querySelector("#disable-push-notifications").addEventListener("click", disablePushNotifications);
 document.querySelector("#close-modal").addEventListener("click", closeModal);
 document.querySelector("#cancel-modal").addEventListener("click", closeModal);
 modal.addEventListener("click", event => { if (event.target === modal) closeModal(); });
 document.querySelector("#close-budget-modal").addEventListener("click", closeBudgetModal);
 document.querySelector("#cancel-budget-modal").addEventListener("click", closeBudgetModal);
 budgetModal.addEventListener("click", event => { if (event.target === budgetModal) closeBudgetModal(); });
-document.addEventListener("keydown", event => { if (event.key === "Escape") { closeModal(); closeBudgetModal(); } });
+document.querySelector("#edit-total-budget").addEventListener("click", openTotalBudgetModal);
+document.querySelector("#close-total-budget-modal").addEventListener("click", closeTotalBudgetModal);
+document.querySelector("#cancel-total-budget-modal").addEventListener("click", closeTotalBudgetModal);
+totalBudgetModal.addEventListener("click", event => { if (event.target === totalBudgetModal) closeTotalBudgetModal(); });
+document.addEventListener("keydown", event => { if (event.key === "Escape") { closeModal(); closeBudgetModal(); closeTotalBudgetModal(); } });
 document.querySelectorAll(".type-option").forEach(button => button.addEventListener("click", () => {
   document.querySelectorAll(".type-option").forEach(option => option.classList.toggle("active", option === button));
   document.querySelector("#transaction-form").elements.type.value = button.dataset.type;
 }));
 document.querySelector("#transaction-form").addEventListener("submit", async event => {
   event.preventDefault();
+  if (!requireMonthlyBudget()) {
+    closeModal();
+    return;
+  }
   const form = event.currentTarget;
   const data = new FormData(form);
   const amount = Number(data.get("amount"));
@@ -638,16 +923,16 @@ document.querySelector("#transaction-form").addEventListener("submit", async eve
   if (supabaseSession) {
     try {
       await saveCloudNotification("Transaksi disimpan");
+      await sendPushToDevices("Transaksi disimpan");
       showToast("Transaksi berhasil disimpan.");
     } catch (error) {
       showToast(`Transaksi tersimpan, notifikasi gagal: ${error.message}`);
     }
   } else {
-    state.notifications.unshift({ id: crypto.randomUUID(), message: "Transaksi disimpan", created_at: new Date().toISOString(), read: false });
-    persist();
-    renderNotifications();
+    recordLocalNotification("Transaksi disimpan");
     showToast("Transaksi berhasil disimpan.");
   }
+  await evaluateLowBalanceAlerts();
 });
 document.querySelectorAll(".filter-tab").forEach(button => button.addEventListener("click", () => {
   activeFilter = button.dataset.filter;
@@ -681,16 +966,16 @@ document.querySelector("#all-transactions").addEventListener("click", async even
   if (supabaseSession) {
     try {
       await saveCloudNotification("Transaksi dihapus");
+      await sendPushToDevices("Transaksi dihapus");
       showToast("Transaksi dihapus.");
     } catch (error) {
       showToast(`Transaksi dihapus, notifikasi gagal: ${error.message}`);
     }
   } else {
-    state.notifications.unshift({ id: crypto.randomUUID(), message: "Transaksi dihapus", created_at: new Date().toISOString(), read: false });
-    persist();
-    renderNotifications();
+    recordLocalNotification("Transaksi dihapus");
     showToast("Transaksi dihapus.");
   }
+  await evaluateLowBalanceAlerts();
 });
 document.querySelector("#toggle-balance").addEventListener("click", event => {
   balanceHidden = !balanceHidden;
@@ -764,6 +1049,7 @@ document.addEventListener("click", event => {
 document.querySelector("#save-supabase-config").addEventListener("click", () => {
   const url = document.querySelector("#supabase-url").value.trim().replace(/\/+$/, "");
   const anonKey = document.querySelector("#supabase-anon-key").value.trim();
+  const vapidPublicKey = document.querySelector("#supabase-vapid-public-key").value.trim();
   try {
     const parsedUrl = new URL(url);
     if (!["https:", "http:"].includes(parsedUrl.protocol) || (parsedUrl.protocol === "http:" && !["localhost", "127.0.0.1"].includes(parsedUrl.hostname)) || !anonKey) throw new Error();
@@ -771,7 +1057,16 @@ document.querySelector("#save-supabase-config").addEventListener("click", () => 
     showToast("Masukkan URL proyek dan anon/public key Supabase yang valid.");
     return;
   }
-  supabaseConfig = { url, anonKey };
+  if (vapidPublicKey) {
+    try {
+      const key = pushKeyBytes(vapidPublicKey);
+      if (key.length !== 65 || key[0] !== 4) throw new Error();
+    } catch {
+      showToast("Kunci publik VAPID tidak valid.");
+      return;
+    }
+  }
+  supabaseConfig = { url, anonKey, vapidPublicKey };
   localStorage.setItem(SUPABASE_CONFIG_KEY, JSON.stringify(supabaseConfig));
   updateDatabaseStatus();
   showToast("Konfigurasi Supabase disimpan.");
@@ -815,6 +1110,15 @@ async function authenticate(mode) {
 document.querySelector("#sign-in").addEventListener("click", () => authenticate("login"));
 document.querySelector("#sign-up").addEventListener("click", () => authenticate("signup"));
 document.querySelector("#sign-out").addEventListener("click", async () => {
+  const button = document.querySelector("#sign-out");
+  button.disabled = true;
+  try {
+    await removeCurrentPushSubscription();
+  } catch (error) {
+    showToast(`Keluar dibatalkan karena push belum dapat dinonaktifkan: ${error.message}`);
+    button.disabled = false;
+    return;
+  }
   try {
     if (supabaseSession?.access_token) await supabaseRequest("auth/v1/logout", { method: "POST", token: supabaseSession.access_token });
   } catch (error) {
@@ -827,6 +1131,7 @@ document.querySelector("#sign-out").addEventListener("click", async () => {
   renderTransactions();
   renderNotifications();
   updateDatabaseStatus();
+  button.disabled = false;
 });
 document.querySelector("#upload-local-data").addEventListener("click", async event => {
   const button = event.currentTarget;
@@ -844,7 +1149,11 @@ document.querySelector("#upload-local-data").addEventListener("click", async eve
     await cloudRequest("budgets?on_conflict=user_id,category", {
       method: "POST",
       headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
-      body: JSON.stringify(Object.entries(localStateBeforeCloud.budgets).map(([category, amount]) => ({ user_id: userId, category, amount })))
+      body: JSON.stringify([
+        ...Object.entries(localStateBeforeCloud.budgets).map(([category, amount]) => ({ user_id: userId, category, amount })),
+        ...(localStateBeforeCloud.monthlyBudget ? [{ user_id: userId, category: TOTAL_BUDGET_CATEGORY, amount: localStateBeforeCloud.monthlyBudget }] : []),
+        ...(localStateBeforeCloud.netBalanceThreshold ? [{ user_id: userId, category: NET_BALANCE_THRESHOLD_CATEGORY, amount: localStateBeforeCloud.netBalanceThreshold }] : [])
+      ])
     });
     await cloudRequest("profiles?on_conflict=user_id", {
       method: "POST",
@@ -950,6 +1259,39 @@ document.querySelector("#edit-budgets").addEventListener("click", () => {
   budgetModal.classList.add("open");
   budgetModal.setAttribute("aria-hidden", "false");
 });
+document.querySelector("#total-budget-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  const displayAmount = Number(event.currentTarget.elements.amount.value);
+  if (!Number.isFinite(displayAmount) || displayAmount <= 0) {
+    showToast("Masukkan total anggaran yang valid.");
+    return;
+  }
+  let amount;
+  try {
+    amount = baseAmountFromInput(displayAmount);
+  } catch (error) {
+    showToast(error.message);
+    return;
+  }
+  if (supabaseSession) {
+    try {
+      await cloudRequest("budgets?on_conflict=user_id,category", {
+        method: "POST",
+        headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+        body: JSON.stringify({ user_id: supabaseSession.user.id, category: TOTAL_BUDGET_CATEGORY, amount })
+      });
+    } catch (error) {
+      showToast(`Total anggaran gagal disinkronkan: ${error.message}`);
+      return;
+    }
+  }
+  state.monthlyBudget = amount;
+  persist();
+  renderBudgets();
+  closeTotalBudgetModal();
+  showToast("Total anggaran bulanan berhasil disimpan.");
+  await evaluateLowBalanceAlerts();
+});
 document.querySelector("#budget-form").addEventListener("submit", async event => {
   event.preventDefault();
   const form = event.currentTarget;
@@ -991,4 +1333,4 @@ if (supabaseConfig?.url && supabaseConfig?.anonKey && supabaseSession?.access_to
     updateDatabaseStatus(`Sinkronisasi gagal • ${error.message}`);
     showToast(`Data akun gagal dimuat: ${error.message}`);
   });
-}
+} else evaluateLowBalanceAlerts();

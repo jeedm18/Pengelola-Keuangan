@@ -47,7 +47,7 @@ button{cursor:pointer}
 .category-legend{display:grid;grid-template-columns:1fr 1fr;gap:10px 8px}.category-item{display:flex;align-items:center;gap:6px;font-size:9px;color:#858c9b;white-space:nowrap}.category-item i{width:7px;height:7px;border-radius:50%;flex:none}.category-item strong{margin-left:auto;color:#626979;font-size:9px;font-weight:600}
 .recent-panel{padding:18px 19px 0}.text-button{border:0;background:transparent;color:var(--purple);font-size:10px;font-weight:600;padding:5px 0}.text-button span{font-size:15px;margin-left:4px}
 .table-wrap{overflow-x:auto}table{width:100%;border-collapse:collapse;white-space:nowrap}thead th{height:37px;border-bottom:1px solid #f0f1f5;color:#a3a9b5;font-size:9px;letter-spacing:.55px;text-align:left;font-weight:600}tbody td{height:55px;border-bottom:1px solid #f3f4f7;color:#747b89;font-size:10px}tbody tr:last-child td{border-bottom:0}th:first-child,td:first-child{padding-left:3px}th:last-child,td:last-child{text-align:right;padding-right:4px}
-.transaction-name{display:flex;align-items:center;gap:10px;color:#3c4252;font-weight:600}.transaction-icon{width:31px;height:31px;border-radius:9px;display:grid;place-items:center;font-size:14px}.transaction-icon.food{background:#fff3e7;color:#e4a35a}.transaction-icon.transport{background:#eaf2ff;color:#7195db}.transaction-icon.shopping{background:#f4edff;color:#9a78d4}.transaction-icon.bill{background:#e8f7f2;color:#49aa89}.transaction-icon.salary{background:#e7f7ef;color:#42a67c}.transaction-icon.fun{background:#fff0f0;color:#dc868d}.transaction-icon.health{background:#e7f5fa;color:#64a7bc}.transaction-icon.other{background:#f1f2f6;color:#818898}
+.transaction-name{display:flex;align-items:center;gap:10px;color:#3c4252;font-weight:600}.transaction-icon{width:31px;height:31px;border-radius:9px;display:grid;place-items:center;font-size:16px}.transaction-icon.food{background:#fff3e7;color:#e4a35a}.transaction-icon.transport{background:#eaf2ff;color:#7195db}.transaction-icon.shopping{background:#f4edff;color:#9a78d4}.transaction-icon.bill{background:#e8f7f2;color:#49aa89}.transaction-icon.salary{background:#e7f7ef;color:#42a67c}.transaction-icon.fun{background:#fff0f0;color:#dc868d}.transaction-icon.health{background:#e7f5fa;color:#64a7bc}.transaction-icon.other{background:#f1f2f6;color:#818898}
 .transaction-name span:last-child{display:grid;gap:3px}.transaction-name small{font-size:9px;font-weight:400;color:#a2a8b4}.amount-income{color:#37a889;font-weight:600}.amount-expense{color:#4b5060;font-weight:600}
 .page-footer{display:flex;justify-content:space-between;color:#aeb3be;font-size:9px;padding:17px 3px 0}.page-footer b{color:#e88e9a;font-weight:500}.mobile-menu{display:none}
 .transaction-panel{padding:0 19px 14px}.transaction-toolbar{min-height:62px;display:flex;align-items:center;justify-content:space-between;gap:15px;border-bottom:1px solid #f0f1f5}.tab-list{display:flex;align-items:center;gap:17px;height:62px}.filter-tab{height:100%;position:relative;border:0;background:transparent;color:#969ca9;font-size:11px}.filter-tab.active{color:var(--purple);font-weight:600}.filter-tab.active:after{content:"";position:absolute;left:0;right:0;bottom:-1px;height:2px;border-radius:2px;background:var(--purple)}
@@ -252,6 +252,10 @@ body{background:#f2f7f3;color:#20352e}
 .database-help code{color:#28624f;font-size:10px}
 .database-actions{display:flex;flex-wrap:wrap;gap:8px;margin:2px 0 12px}
 .database-actions .button{height:35px}
+.notification-settings{display:grid;gap:8px;width:min(100%,360px)}
+.notification-settings .form-field{margin:0 0 4px}
+.notification-settings>p{margin:0;font-size:10px;line-height:1.55}
+.notification-settings .database-actions{margin:0}
 .auth-form{padding-top:10px}
 .form-message{margin:0 0 8px;color:#5c7968;font-size:10px}
 button:disabled{opacity:.55;cursor:wait}

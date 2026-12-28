@@ -120,9 +120,9 @@
           </section>
 
           <section class="page-view" id="page-budgets">
-            <div class="welcome-row"><div><p class="eyebrow">RENCANA BULANAN</p><h1>Anggaran</h1></div><button class="button button-primary" id="edit-budgets"><span class="plus">＋</span> Atur anggaran</button></div>
+            <div class="welcome-row"><div><p class="eyebrow">RENCANA BULANAN</p><h1>Anggaran</h1></div><button class="button button-primary" id="edit-budgets"><span class="plus">＋</span> Atur kategori</button></div>
             <div class="budget-overview-grid">
-              <article class="summary-card"><div class="card-top"><span class="card-label">Total anggaran</span><span class="card-icon balance-icon">◷</span></div><h2 id="budget-limit">Rp0</h2><div class="card-foot"><span class="muted" id="budget-period-label">Bulan ini</span></div></article>
+              <article class="summary-card"><div class="card-top"><span class="card-label">Total anggaran</span><span class="card-icon balance-icon">◷</span></div><h2 id="budget-limit">Belum diatur</h2><div class="card-foot"><span class="muted" id="budget-period-label">Bulan ini</span><button class="text-button" id="edit-total-budget" type="button">Atur total</button></div></article>
               <article class="summary-card"><div class="card-top"><span class="card-label">Sudah digunakan</span><span class="card-icon expense-icon">↗</span></div><h2 id="budget-spent">Rp0</h2><div class="card-foot"><span class="muted" id="budget-used-caption">0% dari anggaran</span></div></article>
               <article class="summary-card"><div class="card-top"><span class="card-label">Sisa anggaran</span><span class="card-icon income-icon">↘</span></div><h2 id="budget-remaining">Rp0</h2><div class="card-foot"><span class="muted">Kamu masih punya ruang</span></div></article>
             </div>
@@ -157,12 +157,22 @@
                 </div>
               </form>
               <div class="settings-section"><div><h3>Mata uang</h3><p>Pilih mata uang untuk tampilan dan input. Nilai dikonversi dengan kurs acuan harian.</p><p id="currency-rate-status" aria-live="polite">IDR adalah mata uang dasar penyimpanan.</p></div><div class="setting-control"><select class="select-button" id="currency-select" aria-label="Mata uang"></select></div></div>
+              <div class="settings-section notification-settings-section">
+                <div><h3>Peringatan saldo</h3><p>Notifikasi anggaran muncul saat sisa total anggaran tinggal 10% atau kurang. Batas saldo bersih bisa diatur sesuai kebutuhan.</p></div>
+                <div class="notification-settings">
+                  <label class="form-field"><span>Batas saldo bersih <small>(kosongkan untuk menonaktifkan)</small></span><div class="amount-input"><span id="threshold-currency-prefix">Rp</span><input id="net-balance-threshold" type="number" min="0.01" step="0.01" placeholder="Contoh: 500.000" /></div></label>
+                  <button class="button button-secondary" id="save-net-balance-threshold" type="button">Simpan batas</button>
+                  <p id="push-notification-status" aria-live="polite">Push belum dikonfigurasi.</p>
+                  <div class="database-actions"><button class="button button-primary" id="enable-push-notifications" type="button">Aktifkan di perangkat ini</button><button class="button button-quiet hidden" id="disable-push-notifications" type="button">Nonaktifkan di perangkat ini</button></div>
+                </div>
+              </div>
               <div class="settings-section database-section">
                 <div><h3>Sinkronisasi lintas perangkat</h3><p id="database-status">Database lokal • data tersimpan di browser ini</p></div>
                 <div class="database-config">
                   <label class="form-field"><span>Supabase project URL</span><input id="supabase-url" type="url" autocomplete="url" placeholder="https://project-id.supabase.co" /></label>
                   <label class="form-field"><span>Anon/public key</span><input id="supabase-anon-key" type="password" autocomplete="off" placeholder="Supabase anon key" /></label>
-                  <p class="database-help">Jalankan <code>supabase-schema.sql</code> di SQL Editor Supabase. Gunakan anon/public key, bukan service_role.</p>
+                  <label class="form-field"><span>VAPID public key <small>(untuk push)</small></span><input id="supabase-vapid-public-key" type="text" autocomplete="off" placeholder="Public key VAPID" /></label>
+                  <p class="database-help">Jalankan <code>supabase-schema.sql</code> di SQL Editor Supabase. Gunakan anon/public key, bukan service_role. Private key VAPID hanya disimpan di Secrets fungsi Supabase.</p>
                   <div class="database-actions"><button class="button button-secondary" id="save-supabase-config" type="button">Simpan koneksi</button><button class="button button-quiet hidden" id="clear-supabase-config" type="button">Hapus koneksi</button><button class="button button-quiet hidden" id="sign-out" type="button">Keluar akun</button></div>
                   <form id="auth-form" class="auth-form hidden">
                     <label class="form-field"><span>Email akun</span><input id="auth-email" type="email" required autocomplete="email" /></label>
@@ -199,6 +209,16 @@
           <label class="form-field"><span>Kategori</span><select name="category" required><option>Makanan</option><option>Transportasi</option><option>Belanja</option><option>Tagihan</option><option>Hiburan</option><option>Kesehatan</option><option>Lainnya</option></select></label>
           <label class="form-field"><span>Batas pengeluaran per bulan</span><div class="amount-input"><span id="budget-currency-prefix">Rp</span><input name="amount" required type="number" min="0.01" step="0.01" placeholder="0" /></div></label>
           <div class="modal-actions"><button type="button" class="button button-secondary" id="cancel-budget-modal">Batal</button><button class="button button-primary" type="submit">Simpan anggaran</button></div>
+        </form>
+      </section>
+    </div>
+    <div class="modal-backdrop" id="total-budget-modal" aria-hidden="true">
+      <section class="modal" role="dialog" aria-modal="true" aria-labelledby="total-budget-modal-title">
+        <div class="modal-header"><div><p class="eyebrow">RENCANA BULANAN</p><h2 id="total-budget-modal-title">Atur total anggaran</h2></div><button class="close-button" id="close-total-budget-modal" aria-label="Tutup">×</button></div>
+        <form id="total-budget-form">
+          <label class="form-field"><span>Total anggaran bulanan</span><div class="amount-input"><span id="total-budget-currency-prefix">Rp</span><input name="amount" required type="number" min="0.01" step="0.01" placeholder="0" /></div></label>
+          <p class="muted">Isi total anggaran sebelum mencatat pemasukan atau pengeluaran.</p>
+          <div class="modal-actions"><button type="button" class="button button-secondary" id="cancel-total-budget-modal">Batal</button><button class="button button-primary" type="submit">Simpan total</button></div>
         </form>
       </section>
     </div>
