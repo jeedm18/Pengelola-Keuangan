@@ -41,8 +41,8 @@ button{cursor:pointer}
 .select-button{height:31px;padding:0 10px;border:1px solid #e9ebf1;border-radius:7px;background:#fff;color:#747b89;font-size:10px;display:inline-flex;align-items:center;gap:14px;white-space:nowrap}.select-button span{font-size:14px;color:#9da3af}
 .chart-legend{display:flex;gap:17px;margin:20px 0 8px 39px;font-size:9px;color:#8b92a1}.chart-legend span{display:flex;align-items:center;gap:6px}.legend-dot{width:7px;height:7px;border-radius:50%;display:inline-block}.income-dot{background:#8173ed}.expense-dot{background:#c9c3fb}
 .chart-wrap{height:160px;display:flex;gap:10px}.y-labels{display:flex;flex-direction:column;justify-content:space-between;width:35px;padding:0 0 1px;text-align:right;font-size:9px;color:#abb0bb}.chart-area{position:relative;flex:1}
-.grid-lines{position:absolute;inset:0;display:flex;flex-direction:column;justify-content:space-between}.grid-lines i{border-top:1px dashed #eceef3;width:100%}.bar-groups{position:absolute;inset:2px 5px 0;display:grid;grid-template-columns:repeat(6,1fr);align-items:end}
-.bar-group{height:100%;display:flex;align-items:flex-end;justify-content:center;gap:5px;position:relative}.bar{width:12px;border-radius:4px 4px 0 0;min-height:2px;z-index:1}.bar.income{background:#8275ed}.bar.expense{background:#d1ccfb}.chart-months{display:grid;grid-template-columns:repeat(6,1fr);margin:7px 0 0 42px;text-align:center;color:#a4aab5;font-size:9px}
+.grid-lines{position:absolute;inset:0;display:flex;flex-direction:column;justify-content:space-between}.grid-lines i{border-top:1px dashed #eceef3;width:100%}.bar-groups{position:absolute;inset:2px 5px 0;display:grid;grid-template-columns:repeat(var(--chart-month-count, 6),minmax(0,1fr));align-items:end}
+.bar-group{height:100%;display:flex;align-items:flex-end;justify-content:center;gap:5px;position:relative}.bar{width:12px;border-radius:4px 4px 0 0;min-height:2px;z-index:1}.bar.income{background:#8275ed}.bar.expense{background:#d1ccfb}.chart-months{display:grid;grid-template-columns:repeat(var(--chart-month-count, 6),minmax(0,1fr));margin:7px 0 0 42px;text-align:center;color:#a4aab5;font-size:9px}
 .category-panel{padding-bottom:13px}.more-button{border:0;background:transparent;color:#a7adba;font-size:21px;line-height:15px}.donut-wrap{display:grid;place-items:center;padding:18px 0 16px}.donut-chart{width:137px;height:137px;border-radius:50%;background:conic-gradient(#796ae9 0 32%,#a99ef3 32% 56%,#d1cafa 56% 74%,#eeeaff 74% 89%,#e8ebf3 89% 100%);display:grid;place-items:center;position:relative}.donut-chart:before{content:"";width:91px;height:91px;background:white;border-radius:50%;position:absolute}.donut-center{z-index:1;display:grid;text-align:center;gap:5px}.donut-center strong{font:700 13px Manrope,sans-serif}.donut-center span{font-size:8px;color:#a1a7b2}
 .category-legend{display:grid;grid-template-columns:1fr 1fr;gap:10px 8px}.category-item{display:flex;align-items:center;gap:6px;font-size:9px;color:#858c9b;white-space:nowrap}.category-item i{width:7px;height:7px;border-radius:50%;flex:none}.category-item strong{margin-left:auto;color:#626979;font-size:9px;font-weight:600}
 .recent-panel{padding:18px 19px 0}.text-button{border:0;background:transparent;color:var(--purple);font-size:10px;font-weight:600;padding:5px 0}.text-button span{font-size:15px;margin-left:4px}
@@ -245,21 +245,9 @@ body{background:#f2f7f3;color:#20352e}
 .notification-empty{padding:16px 0;margin:0;color:#91a096;text-align:center;font-size:11px}
 .date-filter{height:31px;width:136px;padding:0 8px;border:1px solid #e3ebe5;border-radius:7px;background:#fff;color:#596d62;font-size:10px}
 .clear-date-filter{height:31px;padding:0 9px}
-.database-section{align-items:flex-start}
-.database-config{display:grid;gap:1px;width:min(100%,520px)}
-.database-config .form-field{margin:0 0 10px}
-.database-help{margin:0 0 12px;color:#85968b;font-size:10px;line-height:1.55}
-.database-help code{color:#28624f;font-size:10px}
-.database-actions{display:flex;flex-wrap:wrap;gap:8px;margin:2px 0 12px}
-.database-actions .button{height:35px}
 .notification-settings{display:grid;gap:8px;width:min(100%,360px)}
 .notification-settings .form-field{margin:0 0 4px}
-.notification-settings>p{margin:0;font-size:10px;line-height:1.55}
-.notification-settings .database-actions{margin:0}
-.auth-form{padding-top:10px}
-.form-message{margin:0 0 8px;color:#5c7968;font-size:10px}
 button:disabled{opacity:.55;cursor:wait}
-.database-section>div:first-child{min-width:190px}
 
 @media(max-width:620px){
   .calendar-popover{right:-70px;width:min(300px,calc(100vw - 90px))}
@@ -270,7 +258,6 @@ button:disabled{opacity:.55;cursor:wait}
   .month-pill{padding:0 8px;gap:5px;font-size:10px}
   .transaction-toolbar .table-tools{flex-wrap:wrap}
   .date-filter{flex:1}
-  .database-section{flex-direction:column;align-items:stretch}
 }
 @media(max-width:360px){
   .top-avatar,.breadcrumb{display:none}
@@ -324,3 +311,50 @@ button:disabled{opacity:.55;cursor:wait}
 }
 .has-photo{background-repeat:no-repeat;background-position:center;background-size:cover}
 .profile-preview.has-photo{color:transparent}
+
+.settings-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.settings-card{min-width:0;padding:21px}
+.settings-card.profile-settings{display:grid;grid-column:1/-1;grid-template-columns:minmax(210px,.8fr) minmax(0,1.2fr);align-items:start;gap:14px 28px}
+.settings-card-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;margin-bottom:18px}
+.settings-card-heading h3{margin:0;color:var(--ink);font:700 14px Manrope,sans-serif;letter-spacing:-.2px}
+.settings-card-heading p{max-width:440px;margin:6px 0 0;color:#969daa;font-size:10px;line-height:1.6}
+.settings-card.profile-settings .settings-card-heading{grid-column:1/-1;margin-bottom:0}
+.settings-card-icon{display:grid;place-items:center;width:34px;height:34px;flex:none;border-radius:10px;background:var(--lavender);color:var(--purple);font-size:12px;font-weight:700}
+.settings-card .setting-control{width:100%}
+.settings-card .setting-control .select-button{width:100%;justify-content:space-between}
+.settings-card .settings-status{margin:11px 0 0;color:#969daa;font-size:10px;line-height:1.6}
+.settings-card .profile-editor{display:flex;flex-wrap:wrap;grid-column:1;align-items:center;gap:10px}
+.settings-card .profile-fields{grid-column:2;grid-row:2;max-width:none;padding:0}
+.settings-card .profile-save-row{margin-top:5px}
+.settings-card .notification-settings{width:100%}
+.device-settings-card{display:grid;grid-column:1/-1;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:10px 24px}
+.device-settings-card .settings-card-heading{margin-bottom:0}
+.device-lock-actions{display:flex;flex-wrap:wrap;gap:9px}
+.device-settings-card .button{min-height:36px}
+.device-settings-card>.settings-status{grid-column:1/-1;margin-top:0}
+.app-lock-screen{display:none}
+.app-locked .app-shell{display:none!important}
+.app-locked .app-lock-screen{position:fixed;inset:0;z-index:30;display:grid;place-items:center;padding:20px;background:#f2f7f3}
+.app-lock-card{width:min(100%,390px);padding:30px;background:#fff;border:1px solid #e4ece6;border-radius:16px;box-shadow:0 18px 50px #20352e12;text-align:center}
+.app-lock-mark{display:grid;place-items:center;width:52px;height:52px;margin:0 auto 15px;border-radius:15px;background:#e8f2ea;color:#205d4b;font-size:25px}
+.app-lock-card>.eyebrow{margin:0 0 8px;font-size:10px;letter-spacing:1.2px}
+.app-lock-card h1{margin:0;color:var(--ink);font:700 22px Manrope,sans-serif}
+.app-lock-card>p:not(.eyebrow){margin:9px 0 20px;color:#87938d;font-size:11px;line-height:1.6}
+.app-lock-card form{text-align:left}
+.app-lock-card form>.button{width:100%;height:40px}
+.lock-error{min-height:16px;margin:0 0 10px;color:#b24b50;font-size:10px;line-height:1.5}
+#device-pin-form .lock-error{margin:0}
+
+@media(max-width:820px){
+  .settings-grid{grid-template-columns:1fr}
+  .settings-card.profile-settings,.device-settings-card{grid-column:auto}
+}
+@media(max-width:620px){
+  .settings-card{padding:17px}
+  .settings-card.profile-settings{grid-template-columns:1fr}
+  .settings-card.profile-settings .settings-card-heading,.settings-card .profile-editor,.settings-card .profile-fields{grid-column:1;grid-row:auto}
+  .settings-card .profile-editor{grid-template-columns:none}
+  .device-settings-card{grid-template-columns:1fr}
+  .device-settings-card .settings-card-heading,.device-settings-card>.settings-status{grid-column:1}
+  .app-lock-card{padding:24px}
+}

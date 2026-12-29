@@ -89,7 +89,7 @@
 
             <div class="dashboard-grid">
               <section class="panel cashflow-panel">
-                <div class="panel-heading"><div><h3>Arus kas</h3></div><button class="select-button" id="chart-period">6 bulan terakhir <span>⌄</span></button></div>
+                <div class="panel-heading"><div><h3>Arus kas</h3></div><select class="select-button" id="chart-period" aria-label="Periode arus kas"><option value="12">1 tahun terakhir</option><option value="6" selected>6 bulan terakhir</option><option value="3">3 bulan terakhir</option><option value="1">1 bulan terakhir</option></select></div>
                 <div class="chart-legend"><span><i class="legend-dot income-dot"></i>Pemasukan</span><span><i class="legend-dot expense-dot"></i>Pengeluaran</span></div>
                 <div class="chart-wrap"><div class="y-labels"><span>Rp12jt</span><span>Rp9jt</span><span>Rp6jt</span><span>Rp3jt</span><span>Rp0</span></div><div class="chart-area" id="cashflow-chart"><div class="grid-lines"><i></i><i></i><i></i><i></i><i></i></div><div class="bar-groups" id="bar-groups"></div></div></div>
                 <div class="chart-months" id="chart-months"></div>
@@ -106,7 +106,7 @@
               <div class="table-wrap"><table><thead><tr><th>TRANSAKSI</th><th>KATEGORI</th><th>TANGGAL</th><th>JUMLAH</th></tr></thead><tbody id="recent-transactions"></tbody></table></div>
               <div class="empty-state hidden" id="recent-empty"><span>✦</span><strong>Belum ada transaksi</strong><button class="text-button" data-open-modal>＋ Catat transaksi</button></div>
             </section>
-            <footer class="page-footer"><span id="data-mode-label">Database lokal</span></footer>
+            <footer class="page-footer"><span id="data-mode-label">Data lokal</span></footer>
           </section>
 
           <section class="page-view" id="page-transactions">
@@ -141,14 +141,13 @@
 
           <section class="page-view" id="page-settings">
             <div class="welcome-row"><div><p class="eyebrow">PREFERENSI</p><h1>Pengaturan</h1></div></div>
-            <section class="panel settings-panel">
-              <form id="profile-form" class="profile-settings">
-                <div class="settings-section profile-section"><div><h3>Profil pengguna</h3></div>
-                  <div class="profile-editor">
-                    <div class="profile-preview" id="profile-preview">M</div>
-                    <label class="button button-secondary upload-button photo-button">Ganti foto<input id="profile-photo" type="file" accept="image/png,image/jpeg,image/webp" /></label>
-                    <button class="button button-quiet" id="remove-photo" type="button">Hapus foto</button>
-                  </div>
+            <div class="settings-grid">
+              <form id="profile-form" class="panel settings-card profile-settings">
+                <div class="settings-card-heading"><div><h3>Profil pengguna</h3><p>Atur nama dan informasi profil yang tampil di aplikasi.</p></div></div>
+                <div class="profile-editor">
+                  <div class="profile-preview" id="profile-preview">M</div>
+                  <label class="button button-secondary upload-button photo-button">Ganti foto<input id="profile-photo" type="file" accept="image/png,image/jpeg,image/webp" /></label>
+                  <button class="button button-quiet" id="remove-photo" type="button">Hapus foto</button>
                 </div>
                 <div class="profile-fields">
                   <label class="form-field"><span>Nama tampilan</span><input id="profile-name" name="name" required maxlength="48" autocomplete="name" placeholder="Nama kamu" /></label>
@@ -156,37 +155,54 @@
                   <div class="profile-save-row"><span>Foto maksimal 5 MB.</span><button class="button button-primary" type="submit">Simpan profil</button></div>
                 </div>
               </form>
-              <div class="settings-section"><div><h3>Mata uang</h3><p>Pilih mata uang untuk tampilan dan input. Nilai dikonversi dengan kurs acuan harian.</p><p id="currency-rate-status" aria-live="polite">IDR adalah mata uang dasar penyimpanan.</p></div><div class="setting-control"><select class="select-button" id="currency-select" aria-label="Mata uang"></select></div></div>
-              <div class="settings-section notification-settings-section">
-                <div><h3>Peringatan saldo</h3><p>Notifikasi anggaran muncul saat sisa total anggaran tinggal 10% atau kurang. Batas saldo bersih bisa diatur sesuai kebutuhan.</p></div>
+              <section class="panel settings-card">
+                <div class="settings-card-heading"><div><h3>Mata uang</h3><p>Pilih mata uang untuk tampilan dan input.</p></div><span class="settings-card-icon">Rp</span></div>
+                <div class="setting-control"><select class="select-button" id="currency-select" aria-label="Mata uang"></select></div>
+                <p class="settings-status" id="currency-rate-status" aria-live="polite">IDR adalah mata uang dasar penyimpanan.</p>
+              </section>
+              <section class="panel settings-card">
+                <div class="settings-card-heading"><div><h3>Peringatan saldo</h3><p>Atur batas saldo bersih. Peringatan anggaran muncul saat sisa anggaran mencapai 10% atau kurang.</p></div><span class="settings-card-icon">!</span></div>
                 <div class="notification-settings">
                   <label class="form-field"><span>Batas saldo bersih <small>(kosongkan untuk menonaktifkan)</small></span><div class="amount-input"><span id="threshold-currency-prefix">Rp</span><input id="net-balance-threshold" type="number" min="0.01" step="0.01" placeholder="Contoh: 500.000" /></div></label>
                   <button class="button button-secondary" id="save-net-balance-threshold" type="button">Simpan batas</button>
-                  <p id="push-notification-status" aria-live="polite">Push belum dikonfigurasi.</p>
-                  <div class="database-actions"><button class="button button-primary" id="enable-push-notifications" type="button">Aktifkan di perangkat ini</button><button class="button button-quiet hidden" id="disable-push-notifications" type="button">Nonaktifkan di perangkat ini</button></div>
                 </div>
-              </div>
-              <div class="settings-section database-section">
-                <div><h3>Sinkronisasi lintas perangkat</h3><p id="database-status">Database lokal • data tersimpan di browser ini</p></div>
-                <div class="database-config">
-                  <label class="form-field"><span>Supabase project URL</span><input id="supabase-url" type="url" autocomplete="url" placeholder="https://project-id.supabase.co" /></label>
-                  <label class="form-field"><span>Anon/public key</span><input id="supabase-anon-key" type="password" autocomplete="off" placeholder="Supabase anon key" /></label>
-                  <label class="form-field"><span>VAPID public key <small>(untuk push)</small></span><input id="supabase-vapid-public-key" type="text" autocomplete="off" placeholder="Public key VAPID" /></label>
-                  <p class="database-help">Jalankan <code>supabase-schema.sql</code> di SQL Editor Supabase. Gunakan anon/public key, bukan service_role. Private key VAPID hanya disimpan di Secrets fungsi Supabase.</p>
-                  <div class="database-actions"><button class="button button-secondary" id="save-supabase-config" type="button">Simpan koneksi</button><button class="button button-quiet hidden" id="clear-supabase-config" type="button">Hapus koneksi</button><button class="button button-quiet hidden" id="sign-out" type="button">Keluar akun</button></div>
-                  <form id="auth-form" class="auth-form hidden">
-                    <label class="form-field"><span>Email akun</span><input id="auth-email" type="email" required autocomplete="email" /></label>
-                    <label class="form-field"><span>Kata sandi</span><input id="auth-password" type="password" required minlength="6" autocomplete="current-password" /></label>
-                    <div class="database-actions"><button class="button button-primary" id="sign-in" type="button">Masuk</button><button class="button button-secondary" id="sign-up" type="button">Buat akun</button></div>
-                    <p class="form-message" id="auth-message" aria-live="polite"></p>
-                  </form>
-                  <button class="button button-secondary hidden" id="upload-local-data" type="button">Kirim data perangkat ke akun</button>
-                </div>
-              </div>
-            </section>
+              </section>
+              <section class="panel settings-card device-settings-card">
+                <div class="settings-card-heading"><div><h3>Keamanan perangkat</h3><p id="device-lock-status">Data tersimpan di browser pada perangkat ini.</p></div><span class="settings-card-icon">⌑</span></div>
+                <div class="device-lock-actions"><button class="button button-primary" id="device-lock-button" type="button">Kunci &amp; keluar</button><button class="button button-quiet hidden" id="change-device-pin" type="button">Ubah PIN</button></div>
+                <p class="settings-status">PIN hanya mengunci tampilan aplikasi di perangkat ini; data tidak dienkripsi dan tidak disinkronkan.</p>
+              </section>
+            </div>
           </section>
         </div>
       </main>
+    </div>
+
+    <section class="app-lock-screen" id="app-lock-screen" aria-labelledby="app-lock-title">
+      <div class="app-lock-card">
+        <span class="app-lock-mark" aria-hidden="true">⌑</span>
+        <p class="eyebrow">TRACKLY</p>
+        <h1 id="app-lock-title">Aplikasi dikunci</h1>
+        <p>Masukkan PIN untuk membuka aplikasi. Data tetap tersimpan di perangkat ini.</p>
+        <form id="unlock-form">
+          <label class="form-field"><span>PIN perangkat</span><input id="unlock-pin" type="password" inputmode="numeric" pattern="[0-9]{4,8}" minlength="4" maxlength="8" autocomplete="current-password" required /></label>
+          <p class="lock-error" id="unlock-error" aria-live="polite"></p>
+          <button class="button button-primary" type="submit">Buka aplikasi</button>
+        </form>
+      </div>
+    </section>
+
+    <div class="modal-backdrop" id="device-pin-modal" aria-hidden="true">
+      <section class="modal" role="dialog" aria-modal="true" aria-labelledby="device-pin-title">
+        <div class="modal-header"><div><p class="eyebrow">KEAMANAN PERANGKAT</p><h2 id="device-pin-title">Buat PIN perangkat</h2></div><button class="close-button" id="close-device-pin-modal" aria-label="Tutup">×</button></div>
+        <form id="device-pin-form">
+          <label class="form-field hidden" id="current-device-pin-field"><span>PIN saat ini</span><input id="current-device-pin" type="password" inputmode="numeric" pattern="[0-9]{4,8}" minlength="4" maxlength="8" autocomplete="current-password" /></label>
+          <label class="form-field"><span>PIN baru <small>(4–8 angka)</small></span><input id="new-device-pin" type="password" inputmode="numeric" pattern="[0-9]{4,8}" minlength="4" maxlength="8" autocomplete="new-password" required /></label>
+          <label class="form-field"><span>Ulangi PIN baru</span><input id="confirm-device-pin" type="password" inputmode="numeric" pattern="[0-9]{4,8}" minlength="4" maxlength="8" autocomplete="new-password" required /></label>
+          <p class="lock-error" id="device-pin-error" aria-live="polite"></p>
+          <div class="modal-actions"><button type="button" class="button button-secondary" id="cancel-device-pin-modal">Batal</button><button class="button button-primary" type="submit">Simpan PIN</button></div>
+        </form>
+      </section>
     </div>
 
     <div class="modal-backdrop" id="transaction-modal" aria-hidden="true">

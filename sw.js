@@ -1,7 +1,17 @@
-const CACHE = "trackly-app-shell-v14";
+const CACHE = "trackly-app-shell-v18";
 const ASSETS = ["./", "./index.html", "./styles.css", "./app.js", "./manifest.json", "./icon.svg", "./apple-touch-icon.png", "./icon-192.png", "./icon-512.png"];
 self.addEventListener("install", event => {
-  event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(ASSETS)));
+  event.waitUntil(caches.open(CACHE).then(async cache => {
+    await Promise.all(ASSETS.map(async asset => {
+      const cacheKey = new URL(asset, self.registration.scope);
+      const freshUrl = new URL(cacheKey);
+      // Avoid copying stale assets from a previously active service worker.
+      freshUrl.searchParams.set("cache-version", CACHE);
+      const response = await fetch(freshUrl, { cache: "reload" });
+      if (!response.ok) throw new Error(`App asset failed to load: ${asset}`);
+      await cache.put(cacheKey.href, response);
+    }));
+  }));
   self.skipWaiting();
 });
 self.addEventListener("activate", event => {
@@ -17,29 +27,4 @@ self.addEventListener("fetch", event => {
     }
     return response;
   })));
-});
-self.addEventListener("push", event => {
-  let payload = {};
-  if (event.data) {
-    try {
-      payload = event.data.json();
-    } catch {
-      payload = { body: event.data.text() };
-    }
-  }
-  event.waitUntil(self.registration.showNotification(payload.title || "Trackly", {
-    body: payload.body || "Ada peringatan keuangan baru.",
-    icon: "./icon-192.png",
-    badge: "./icon-192.png",
-    tag: payload.tag || "trackly-notification",
-    data: { url: payload.url || "./" }
-  }));
-});
-self.addEventListener("notificationclick", event => {
-  event.notification.close();
-  const target = new URL(event.notification.data?.url || "./", self.location.origin).href;
-  event.waitUntil(self.clients.matchAll({ type: "window", includeUncontrolled: true }).then(clients => {
-    const appWindow = clients.find(client => client.url === target);
-    return appWindow ? appWindow.focus() : self.clients.openWindow(target);
-  }));
 });

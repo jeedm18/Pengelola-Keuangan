@@ -1,11 +1,9 @@
 const STORAGE_KEY = "maruna-finance-v1";
-const SUPABASE_CONFIG_KEY = "trackly-supabase-config-v1";
-const SUPABASE_SESSION_KEY = "trackly-supabase-session-v1";
 const FX_CACHE_KEY = "trackly-fx-rates-v1";
 const PREFERRED_CURRENCY_KEY = "trackly-preferred-currency-v1";
+const DEVICE_PIN_KEY = "trackly-device-pin-v1";
+const DEVICE_LOCKED_KEY = "trackly-device-locked-v1";
 const BASE_CURRENCY = "IDR";
-const TOTAL_BUDGET_CATEGORY = "__monthly_total__";
-const NET_BALANCE_THRESHOLD_CATEGORY = "__net_balance_threshold__";
 const iconByCategory = {
   Makanan: ["food", "🍽️"], Transportasi: ["transport", "🚗"], Belanja: ["shopping", "🛒"],
   Tagihan: ["bill", "🧾"], Gaji: ["salary", "💵"], Hiburan: ["fun", "🎬"],
@@ -19,14 +17,12 @@ const dateISO = (dayOffset = 0) => {
   const date = new Date(today.getFullYear(), today.getMonth(), today.getDate() + dayOffset);
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 };
-let state = loadState();
-let supabaseConfig = readStoredObject(SUPABASE_CONFIG_KEY);
-let supabaseSession = readStoredObject(SUPABASE_SESSION_KEY);
-let exchangeRateCache = readStoredObject(FX_CACHE_KEY) || {};
-let exchangeRate = state.currency === BASE_CURRENCY ? 1 : null;
+let state;
+let exchangeRateCache;
+let exchangeRate;
 let exchangeRateDate = null;
-let localStateBeforeCloud = JSON.parse(JSON.stringify(state));
 let activeFilter = "all";
+let chartPeriodMonths = 6;
 let calendarMonth = new Date(today.getFullYear(), today.getMonth(), 1);
 let selectedCalendarDate = dateISO();
 let balanceHidden = false;
@@ -41,6 +37,60 @@ function readStoredObject(key) {
     return null;
   }
 }
+function migrateLegacyCloudDataToLocal() {
+  try {
+    const session = readStoredObject("trackly-supabase-session-v1");
+    if (session?.user?.id) {
+      const cloudState = readStoredObject(`trackly-cloud-cache-${session.user.id}`);
+      const localState = readStoredObject(STORAGE_KEY);
+      if (cloudState && Array.isArray(cloudState.transactions) && cloudState.budgets) {
+        const transactions = new Map((localState?.transactions || []).map(item => [item.id, item]));
+        cloudState.transactions.forEach(item => transactions.set(item.id, item));
+        const notifications = new Map((localState?.notifications || []).map(item => [item.id, item]));
+        (cloudState.notifications || []).forEach(item => notifications.set(item.id, item));
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({
+          ...cloudState,
+          transactions: [...transactions.values()],
+          notifications: [...notifications.values()].slice(-30)
+        }));
+      }
+    }
+    localStorage.removeItem("trackly-supabase-config-v1");
+    localStorage.removeItem("trackly-supabase-session-v1");
+    for (let index = localStorage.length - 1; index >= 0; index--) {
+      const key = localStorage.key(index);
+      if (key?.startsWith("trackly-cloud-cache-")) localStorage.removeItem(key);
+    }
+  } catch (error) {
+    console.warn("Data akun lama tidak dapat dipindahkan ke penyimpanan lokal.", error);
+  }
+}
+function encodeBytes(bytes) {
+  return btoa(String.fromCharCode(...bytes));
+}
+function decodeBytes(value) {
+  return Uint8Array.from(atob(value), character => character.charCodeAt(0));
+}
+function getDevicePin() {
+  const record = readStoredObject(DEVICE_PIN_KEY);
+  return record && typeof record.salt === "string" && typeof record.hash === "string" && Number.isSafeInteger(record.iterations) && record.iterations > 0
+    ? record
+    : null;
+}
+async function deriveDevicePinHash(pin, salt, iterations = 120000) {
+  if (!crypto.subtle) throw new Error("Peramban ini tidak mendukung kunci PIN dengan aman.");
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(pin), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", salt, iterations, hash: "SHA-256" }, key, 256);
+  return encodeBytes(new Uint8Array(bits));
+}
+async function verifyDevicePin(pin, record) {
+  const hash = await deriveDevicePinHash(pin, decodeBytes(record.salt), record.iterations);
+  return hash === record.hash;
+}
+migrateLegacyCloudDataToLocal();
+state = loadState();
+exchangeRateCache = readStoredObject(FX_CACHE_KEY) || {};
+exchangeRate = state.currency === BASE_CURRENCY ? 1 : null;
 function preferredCurrency() {
   try {
     const currency = localStorage.getItem(PREFERRED_CURRENCY_KEY);
@@ -87,100 +137,7 @@ function loadState() {
   return { transactions: [], budgets: { ...defaultBudgets }, monthlyBudget: null, netBalanceThreshold: null, notifications: [], profile: { name: "Pengguna Trackly", email: "", avatar: "" }, currency: preferredCurrency() || "IDR" };
 }
 function persist() {
-  const key = supabaseSession?.user?.id ? `trackly-cloud-cache-${supabaseSession.user.id}` : STORAGE_KEY;
-  localStorage.setItem(key, JSON.stringify(state));
-}
-function supabaseHeaders(token = supabaseConfig?.anonKey) {
-  return { apikey: supabaseConfig.anonKey, Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
-}
-function supabaseErrorMessage(payload, response) {
-  return payload?.msg || payload?.message || payload?.error_description || payload?.error || response.statusText || "Permintaan Supabase gagal.";
-}
-async function supabaseRequest(path, options = {}) {
-  if (!supabaseConfig?.url || !supabaseConfig?.anonKey) throw new Error("Konfigurasi Supabase belum lengkap.");
-  const url = `${supabaseConfig.url.replace(/\/+$/, "")}/${path.replace(/^\/+/, "")}`;
-  const response = await fetch(url, {
-    ...options,
-    headers: { ...supabaseHeaders(options.token || supabaseSession?.access_token), ...options.headers }
-  });
-  const text = await response.text();
-  let payload = null;
-  if (text) {
-    try { payload = JSON.parse(text); } catch { payload = { message: text }; }
-  }
-  if (!response.ok) throw new Error(supabaseErrorMessage(payload, response));
-  return payload;
-}
-async function validAccessToken() {
-  if (!supabaseSession?.access_token) throw new Error("Silakan masuk ke akun Supabase.");
-  if (Date.now() < Number(supabaseSession.expires_at || 0) - 30000) return supabaseSession.access_token;
-  if (!supabaseSession.refresh_token) throw new Error("Sesi berakhir. Silakan masuk kembali.");
-  const refreshed = await supabaseRequest("auth/v1/token?grant_type=refresh_token", {
-    method: "POST",
-    token: supabaseConfig.anonKey,
-    body: JSON.stringify({ refresh_token: supabaseSession.refresh_token })
-  });
-  supabaseSession = {
-    ...refreshed,
-    expires_at: Date.now() + Number(refreshed.expires_in || 3600) * 1000
-  };
-  localStorage.setItem(SUPABASE_SESSION_KEY, JSON.stringify(supabaseSession));
-  return supabaseSession.access_token;
-}
-async function cloudRequest(path, options = {}) {
-  const token = await validAccessToken();
-  return supabaseRequest(`rest/v1/${path}`, { ...options, token });
-}
-async function loadCloudState() {
-  const userId = supabaseSession.user.id;
-  const [transactions, budgets, profiles, notifications] = await Promise.all([
-    cloudRequest(`transactions?select=id,name,category,type,amount,date&order=date.desc`),
-    cloudRequest("budgets?select=category,amount"),
-    cloudRequest(`profiles?select=display_name,email,avatar&user_id=eq.${encodeURIComponent(userId)}&limit=1`),
-    cloudRequest("notifications?select=id,message,created_at,read&order=created_at.desc&limit=30")
-  ]);
-  localStateBeforeCloud = loadState();
-  const monthlyBudgetRecord = budgets.find(item => item.category === TOTAL_BUDGET_CATEGORY);
-  const netBalanceThresholdRecord = budgets.find(item => item.category === NET_BALANCE_THRESHOLD_CATEGORY);
-  state = {
-    transactions: transactions.map(item => ({ ...item, amount: Number(item.amount) })),
-    budgets: { ...defaultBudgets, ...Object.fromEntries(budgets.filter(item => ![TOTAL_BUDGET_CATEGORY, NET_BALANCE_THRESHOLD_CATEGORY].includes(item.category)).map(item => [item.category, Number(item.amount)])) },
-    monthlyBudget: Number(monthlyBudgetRecord?.amount) > 0 ? Number(monthlyBudgetRecord.amount) : localStateBeforeCloud.monthlyBudget,
-    netBalanceThreshold: Number(netBalanceThresholdRecord?.amount) > 0 ? Number(netBalanceThresholdRecord.amount) : localStateBeforeCloud.netBalanceThreshold,
-    notifications,
-    profile: profiles[0]
-      ? { name: profiles[0].display_name, email: profiles[0].email || "", avatar: profiles[0].avatar || "" }
-      : { name: supabaseSession.user.email?.split("@")[0] || "Pengguna Trackly", email: supabaseSession.user.email || "", avatar: "" },
-    currency: preferredCurrency() || localStateBeforeCloud.currency || state.currency || "IDR"
-  };
-  persist();
-  const remoteHasData = transactions.length > 0 || budgets.length > 0 || profiles.length > 0 || notifications.length > 0;
-  document.querySelector("#upload-local-data").classList.toggle("hidden", remoteHasData || !hasLocalData(localStateBeforeCloud));
-  renderSummary();
-  renderTransactions();
-  renderNotifications();
-  updateDatabaseStatus();
-  await evaluateLowBalanceAlerts();
-}
-function hasLocalData(candidate) {
-  return candidate.transactions.length > 0 ||
-    candidate.profile.name !== "Pengguna Trackly" ||
-    Boolean(candidate.profile.email || candidate.profile.avatar) ||
-    candidate.monthlyBudget !== null ||
-    candidate.netBalanceThreshold !== null ||
-    Object.entries(candidate.budgets).some(([category, amount]) => defaultBudgets[category] !== amount);
-}
-async function saveCloudNotification(message) {
-  const notification = { id: crypto.randomUUID(), message, created_at: new Date().toISOString(), read: false };
-  await cloudRequest("notifications", {
-    method: "POST",
-    headers: { Prefer: "return=minimal" },
-    body: JSON.stringify({ ...notification, user_id: supabaseSession.user.id })
-  });
-  state.notifications.unshift(notification);
-  state.notifications = state.notifications.slice(0, 30);
-  persist();
-  renderNotifications();
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
 }
 function hasCurrentMonthAlert(prefix) {
   return state.notifications.some(item => {
@@ -195,43 +152,7 @@ function recordLocalNotification(message) {
   persist();
   renderNotifications();
 }
-async function sendPushToDevices(message) {
-  if (!supabaseSession || !supabaseConfig?.vapidPublicKey) return;
-  const token = await validAccessToken();
-  const response = await fetch(`${supabaseConfig.url}/functions/v1/send-push`, {
-    method: "POST",
-    headers: {
-      apikey: supabaseConfig.anonKey,
-      Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify({
-      title: "Peringatan keuangan Trackly",
-      body: message,
-      url: new URL("./", location.href).href,
-      tag: `${message.startsWith("Peringatan anggaran menipis:") ? "budget" : "balance"}-${today.getFullYear()}-${today.getMonth() + 1}`
-    })
-  });
-  const responseText = await response.text();
-  if (!response.ok) throw new Error(responseText || response.statusText || "Layanan push gagal.");
-}
-async function createAlertNotification(message) {
-  if (supabaseSession) {
-    try {
-      await saveCloudNotification(message);
-    } catch (error) {
-      recordLocalNotification(message);
-      showToast(`Peringatan tersimpan di perangkat ini; sinkronisasi gagal: ${error.message}`);
-    }
-    if (supabaseConfig?.vapidPublicKey) {
-      try {
-        await sendPushToDevices(message);
-      } catch (error) {
-        showToast(`Peringatan tersimpan, tetapi push gagal: ${error.message}`);
-      }
-    }
-    return;
-  }
+function createAlertNotification(message) {
   recordLocalNotification(message);
   showToast(message);
 }
@@ -252,139 +173,19 @@ async function evaluateLowBalanceAlerts() {
     await createAlertNotification(`${balancePrefix} saldo ${money(netBalance)} mencapai batas ${money(state.netBalanceThreshold)} untuk ${period}.`);
   }
 }
-function updateDatabaseStatus(message) {
-  const connected = Boolean(supabaseConfig?.url && supabaseConfig?.anonKey);
-  const signedIn = Boolean(supabaseSession?.access_token);
-  const label = message || (signedIn ? `Tersinkron • ${supabaseSession.user.email}` : connected ? "Konfigurasi tersimpan • masuk untuk sinkronisasi" : "Database lokal • data tersimpan di browser ini");
-  document.querySelector("#database-status").textContent = label;
-  document.querySelector("#data-mode-label").textContent = signedIn ? "Sinkronisasi cloud aktif" : "Database lokal";
-  document.querySelector("#auth-form").classList.toggle("hidden", !connected || signedIn);
-  document.querySelector("#sign-out").classList.toggle("hidden", !signedIn);
-  document.querySelector("#clear-supabase-config").classList.toggle("hidden", !connected);
-  document.querySelector("#supabase-url").value = supabaseConfig?.url || "";
-  document.querySelector("#supabase-anon-key").value = supabaseConfig?.anonKey || "";
-  document.querySelector("#supabase-vapid-public-key").value = supabaseConfig?.vapidPublicKey || "";
-  document.querySelector("#supabase-url").disabled = signedIn;
-  document.querySelector("#supabase-anon-key").disabled = signedIn;
-  document.querySelector("#supabase-vapid-public-key").disabled = signedIn;
-  document.querySelector("#save-supabase-config").disabled = signedIn;
-  renderNotificationSettings();
-  updatePushNotificationControls();
-}
 function renderNotificationSettings() {
   const field = document.querySelector("#net-balance-threshold");
   if (document.activeElement !== field) {
     field.value = state.netBalanceThreshold ? inputAmountFromBase(state.netBalanceThreshold) : "";
   }
 }
-async function updatePushNotificationControls(message) {
-  const status = document.querySelector("#push-notification-status");
-  const enableButton = document.querySelector("#enable-push-notifications");
-  const disableButton = document.querySelector("#disable-push-notifications");
-  const supported = window.isSecureContext && "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
-  const hasPushConfig = Boolean(supabaseConfig?.vapidPublicKey);
-  const signedIn = Boolean(supabaseSession?.access_token);
-  enableButton.classList.remove("hidden");
-  enableButton.disabled = !supported || !hasPushConfig || !signedIn;
-  disableButton.classList.add("hidden");
-  if (!supported) {
-    status.textContent = message || "Browser ini tidak mendukung push; iPhone harus memasang aplikasi ke Layar Utama.";
-    return;
-  }
-  if (!signedIn) {
-    status.textContent = message || "Masuk ke akun Supabase di setiap perangkat agar push dapat dikirim ke semuanya.";
-    return;
-  }
-  try {
-    const registration = await navigator.serviceWorker.ready;
-    const subscription = await registration.pushManager.getSubscription();
-    if (subscription) {
-      enableButton.classList.add("hidden");
-      disableButton.classList.remove("hidden");
-      status.textContent = message || (Notification.permission === "granted" ? "Push aktif di perangkat ini." : "Langganan push perangkat ini ditemukan.");
-      return;
-    }
-  } catch (error) {
-    status.textContent = `Status push tidak dapat diperiksa: ${error.message}`;
-    return;
-  }
-  if (!hasPushConfig) {
-    status.textContent = message || "Simpan kunci publik VAPID dan konfigurasi Supabase untuk mengaktifkan push.";
-    return;
-  }
-  enableButton.classList.remove("hidden");
-  status.textContent = message || (Notification.permission === "denied" ? "Izin notifikasi diblokir di pengaturan browser." : "Push belum diaktifkan di perangkat ini.");
-}
-function pushKeyBytes(value) {
-  const padding = "=".repeat((4 - value.length % 4) % 4);
-  const base64 = (value + padding).replace(/-/g, "+").replace(/_/g, "/");
-  return Uint8Array.from(atob(base64), character => character.charCodeAt(0));
-}
-async function enablePushNotifications() {
-  if (!supabaseSession) {
-    showToast("Masuk ke akun Supabase di perangkat ini terlebih dahulu.");
-    return;
-  }
-  if (!supabaseConfig?.vapidPublicKey) {
-    showToast("Masukkan kunci publik VAPID pada konfigurasi Supabase.");
-    return;
-  }
-  const button = document.querySelector("#enable-push-notifications");
-  button.disabled = true;
-  try {
-    const permission = await Notification.requestPermission();
-    if (permission !== "granted") {
-      await updatePushNotificationControls(permission === "denied" ? "Izin notifikasi ditolak; ubah izin situs di pengaturan browser." : "Izin notifikasi belum diberikan.");
-      return;
-    }
-    const registration = await navigator.serviceWorker.ready;
-    const subscription = await registration.pushManager.getSubscription() || await registration.pushManager.subscribe({
-      userVisibleOnly: true,
-      applicationServerKey: pushKeyBytes(supabaseConfig.vapidPublicKey)
-    });
-    await cloudRequest("push_subscriptions?on_conflict=user_id,endpoint", {
-      method: "POST",
-      headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
-      body: JSON.stringify({
-        user_id: supabaseSession.user.id,
-        endpoint: subscription.endpoint,
-        subscription: subscription.toJSON()
-      })
-    });
-    showToast("Notifikasi perangkat berhasil diaktifkan.");
-    await updatePushNotificationControls();
-  } catch (error) {
-    showToast(`Notifikasi push gagal diaktifkan: ${error.message}`);
-    await updatePushNotificationControls(`Aktivasi push gagal: ${error.message}`);
-  } finally {
-    button.disabled = false;
-  }
-}
-async function disablePushNotifications() {
-  const button = document.querySelector("#disable-push-notifications");
-  button.disabled = true;
-  try {
-    await removeCurrentPushSubscription();
-    showToast("Notifikasi perangkat dinonaktifkan.");
-    await updatePushNotificationControls();
-  } catch (error) {
-    showToast(`Notifikasi push gagal dinonaktifkan: ${error.message}`);
-  } finally {
-    button.disabled = false;
-  }
-}
-async function removeCurrentPushSubscription() {
-  if (!("serviceWorker" in navigator) || !("PushManager" in window)) return;
-  const registration = await navigator.serviceWorker.ready;
-  const subscription = await registration.pushManager.getSubscription();
-  if (!subscription) return;
-  if (supabaseSession) {
-    await cloudRequest(`push_subscriptions?endpoint=eq.${encodeURIComponent(subscription.endpoint)}`, {
-      method: "DELETE",
-      headers: { Prefer: "return=minimal" }
-    });
-  }
-  await subscription.unsubscribe();
+function renderDeviceLockSettings() {
+  const configured = Boolean(getDevicePin());
+  document.querySelector("#device-lock-status").textContent = configured
+    ? "Kunci PIN aktif untuk aplikasi pada perangkat ini."
+    : "Belum ada PIN. Atur PIN untuk mengunci akses aplikasi.";
+  document.querySelector("#device-lock-button").textContent = configured ? "Kunci & keluar" : "Atur PIN & kunci";
+  document.querySelector("#change-device-pin").classList.toggle("hidden", !configured);
 }
 function money(amount, compact = false) {
   if (exchangeRate === null) return "—";
@@ -652,11 +453,10 @@ function renderCategorySummary(items) {
     : `<div class="category-item">Belum ada pengeluaran bulan ini</div>`;
 }
 function renderChart() {
-  const names = [];
-  for (let offset = 5; offset >= 0; offset--) {
-    const date = new Date(today.getFullYear(), today.getMonth() - offset, 1);
-    names.push({ date, label: new Intl.DateTimeFormat("id-ID", { month: "short" }).format(date) });
-  }
+  const names = Array.from({ length: chartPeriodMonths }, (_, index) => {
+    const date = new Date(today.getFullYear(), today.getMonth() - chartPeriodMonths + index + 1, 1);
+    return { date, label: new Intl.DateTimeFormat("id-ID", { month: "short" }).format(date) };
+  });
   const totals = names.map(({ date }) => {
     const items = state.transactions.filter(item => {
       const itemDate = new Date(`${item.date}T00:00:00`);
@@ -668,6 +468,8 @@ function renderChart() {
   document.querySelectorAll(".y-labels span").forEach((label, index) => {
     label.textContent = money(max * (4 - index) / 4, true);
   });
+  document.querySelector("#bar-groups").style.setProperty("--chart-month-count", names.length);
+  document.querySelector("#chart-months").style.setProperty("--chart-month-count", names.length);
   document.querySelector("#bar-groups").innerHTML = totals.map(([income, expense]) => `<div class="bar-group"><i class="bar income" style="height:${Math.max(2, income / max * 100)}%"></i><i class="bar expense" style="height:${Math.max(2, expense / max * 100)}%"></i></div>`).join("");
   document.querySelector("#chart-months").innerHTML = names.map(item => `<span>${item.label}</span>`).join("");
 }
@@ -772,6 +574,43 @@ function showToast(message) {
 const modal = document.querySelector("#transaction-modal");
 const budgetModal = document.querySelector("#budget-modal");
 const totalBudgetModal = document.querySelector("#total-budget-modal");
+const devicePinModal = document.querySelector("#device-pin-modal");
+function openDevicePinModal() {
+  const configured = Boolean(getDevicePin());
+  document.querySelector("#device-pin-title").textContent = configured ? "Ubah PIN perangkat" : "Buat PIN perangkat";
+  document.querySelector("#current-device-pin-field").classList.toggle("hidden", !configured);
+  document.querySelector("#current-device-pin").required = configured;
+  document.querySelector("#device-pin-form").reset();
+  document.querySelector("#device-pin-error").textContent = "";
+  devicePinModal.classList.add("open");
+  devicePinModal.setAttribute("aria-hidden", "false");
+  setTimeout(() => document.querySelector(configured ? "#current-device-pin" : "#new-device-pin").focus(), 30);
+}
+function closeDevicePinModal() {
+  devicePinModal.classList.remove("open");
+  devicePinModal.setAttribute("aria-hidden", "true");
+}
+function showAppLock() {
+  document.body.classList.add("app-locked");
+  document.querySelector("#app-lock-screen").setAttribute("aria-hidden", "false");
+  document.querySelector("#unlock-pin").value = "";
+  document.querySelector("#unlock-error").textContent = "";
+  setTimeout(() => document.querySelector("#unlock-pin").focus(), 30);
+}
+function lockApplication() {
+  if (!getDevicePin()) {
+    openDevicePinModal();
+    return;
+  }
+  try {
+    localStorage.setItem(DEVICE_LOCKED_KEY, "true");
+  } catch (error) {
+    showToast(`Aplikasi tidak dapat dikunci: ${error.message}`);
+    return;
+  }
+  closeDevicePinModal();
+  showAppLock();
+}
 function openModal() {
   if (!requireMonthlyBudget()) return;
   modal.classList.add("open");
@@ -818,12 +657,86 @@ initializeExchangeRate();
 renderSummary();
 renderCalendar();
 renderNotifications();
-updateDatabaseStatus();
+renderDeviceLockSettings();
+document.querySelector("#data-mode-label").textContent = "Data lokal";
 
 document.querySelectorAll(".nav-link[data-page]").forEach(button => button.addEventListener("click", () => navigate(button.dataset.page)));
 document.querySelectorAll("[data-navigate]").forEach(button => button.addEventListener("click", () => navigate(button.dataset.navigate)));
 document.querySelectorAll("[data-open-modal]").forEach(button => button.addEventListener("click", openModal));
 document.querySelector("#currency-select").addEventListener("change", event => changeCurrency(event.currentTarget.value));
+document.querySelector("#chart-period").addEventListener("change", event => {
+  chartPeriodMonths = Number(event.currentTarget.value);
+  renderChart();
+});
+document.querySelector("#device-lock-button").addEventListener("click", lockApplication);
+document.querySelector("#change-device-pin").addEventListener("click", openDevicePinModal);
+document.querySelector("#close-device-pin-modal").addEventListener("click", closeDevicePinModal);
+document.querySelector("#cancel-device-pin-modal").addEventListener("click", closeDevicePinModal);
+devicePinModal.addEventListener("click", event => { if (event.target === devicePinModal) closeDevicePinModal(); });
+document.querySelector("#device-pin-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  const errorMessage = document.querySelector("#device-pin-error");
+  const currentPin = document.querySelector("#current-device-pin").value;
+  const newPin = document.querySelector("#new-device-pin").value;
+  const confirmPin = document.querySelector("#confirm-device-pin").value;
+  const existingPin = getDevicePin();
+  if (existingPin) {
+    try {
+      if (!await verifyDevicePin(currentPin, existingPin)) {
+        errorMessage.textContent = "PIN saat ini tidak sesuai.";
+        return;
+      }
+    } catch (error) {
+      errorMessage.textContent = `PIN tidak dapat diverifikasi: ${error.message}`;
+      return;
+    }
+  }
+  if (!/^\d{4,8}$/.test(newPin)) {
+    errorMessage.textContent = "PIN harus terdiri dari 4 sampai 8 angka.";
+    return;
+  }
+  if (newPin !== confirmPin) {
+    errorMessage.textContent = "Ulangan PIN belum cocok.";
+    return;
+  }
+  try {
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const iterations = 120000;
+    const hash = await deriveDevicePinHash(newPin, salt, iterations);
+    localStorage.setItem(DEVICE_PIN_KEY, JSON.stringify({ salt: encodeBytes(salt), hash, iterations }));
+    renderDeviceLockSettings();
+    closeDevicePinModal();
+    if (existingPin) showToast("PIN perangkat berhasil diubah.");
+    else lockApplication();
+  } catch (error) {
+    errorMessage.textContent = `PIN gagal disimpan: ${error.message}`;
+  }
+});
+document.querySelector("#unlock-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  const input = document.querySelector("#unlock-pin");
+  const errorMessage = document.querySelector("#unlock-error");
+  const pin = getDevicePin();
+  if (!pin) {
+    errorMessage.textContent = "PIN tidak ditemukan. Aplikasi tidak dapat dibuka.";
+    return;
+  }
+  try {
+    if (!await verifyDevicePin(input.value, pin)) {
+      errorMessage.textContent = "PIN tidak sesuai. Coba lagi.";
+      input.select();
+      return;
+    }
+    localStorage.removeItem(DEVICE_LOCKED_KEY);
+    document.body.classList.remove("app-locked");
+    document.querySelector("#app-lock-screen").setAttribute("aria-hidden", "true");
+    input.value = "";
+    errorMessage.textContent = "";
+    await evaluateLowBalanceAlerts();
+  } catch (error) {
+    errorMessage.textContent = `Aplikasi tidak dapat dibuka: ${error.message}`;
+  }
+});
 document.querySelector("#save-net-balance-threshold").addEventListener("click", async () => {
   const input = document.querySelector("#net-balance-threshold").value.trim();
   let threshold = null;
@@ -844,33 +757,12 @@ document.querySelector("#save-net-balance-threshold").addEventListener("click", 
       return;
     }
   }
-  if (supabaseSession) {
-    try {
-      if (threshold === null) {
-        await cloudRequest(`budgets?category=eq.${encodeURIComponent(NET_BALANCE_THRESHOLD_CATEGORY)}`, {
-          method: "DELETE",
-          headers: { Prefer: "return=minimal" }
-        });
-      } else {
-        await cloudRequest("budgets?on_conflict=user_id,category", {
-          method: "POST",
-          headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
-          body: JSON.stringify({ user_id: supabaseSession.user.id, category: NET_BALANCE_THRESHOLD_CATEGORY, amount: threshold })
-        });
-      }
-    } catch (error) {
-      showToast(`Batas saldo gagal disinkronkan: ${error.message}`);
-      return;
-    }
-  }
   state.netBalanceThreshold = threshold;
   persist();
   renderNotificationSettings();
   showToast(threshold === null ? "Peringatan saldo bersih dinonaktifkan." : "Batas peringatan saldo disimpan.");
   await evaluateLowBalanceAlerts();
 });
-document.querySelector("#enable-push-notifications").addEventListener("click", enablePushNotifications);
-document.querySelector("#disable-push-notifications").addEventListener("click", disablePushNotifications);
 document.querySelector("#close-modal").addEventListener("click", closeModal);
 document.querySelector("#cancel-modal").addEventListener("click", closeModal);
 modal.addEventListener("click", event => { if (event.target === modal) closeModal(); });
@@ -881,7 +773,7 @@ document.querySelector("#edit-total-budget").addEventListener("click", openTotal
 document.querySelector("#close-total-budget-modal").addEventListener("click", closeTotalBudgetModal);
 document.querySelector("#cancel-total-budget-modal").addEventListener("click", closeTotalBudgetModal);
 totalBudgetModal.addEventListener("click", event => { if (event.target === totalBudgetModal) closeTotalBudgetModal(); });
-document.addEventListener("keydown", event => { if (event.key === "Escape") { closeModal(); closeBudgetModal(); closeTotalBudgetModal(); } });
+document.addEventListener("keydown", event => { if (event.key === "Escape") { closeModal(); closeBudgetModal(); closeTotalBudgetModal(); closeDevicePinModal(); } });
 document.querySelectorAll(".type-option").forEach(button => button.addEventListener("click", () => {
   document.querySelectorAll(".type-option").forEach(option => option.classList.toggle("active", option === button));
   document.querySelector("#transaction-form").elements.type.value = button.dataset.type;
@@ -904,14 +796,6 @@ document.querySelector("#transaction-form").addEventListener("submit", async eve
     return;
   }
   const transaction = { id: crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`, name: String(data.get("name")).trim(), category: data.get("category"), type: data.get("type"), amount: baseAmount, date: data.get("date") };
-  if (supabaseSession) {
-    try {
-      await cloudRequest("transactions", { method: "POST", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ ...transaction, user_id: supabaseSession.user.id }) });
-    } catch (error) {
-      showToast(`Transaksi gagal disimpan: ${error.message}`);
-      return;
-    }
-  }
   state.transactions.push(transaction);
   persist();
   renderSummary();
@@ -920,18 +804,8 @@ document.querySelector("#transaction-form").addEventListener("submit", async eve
   form.elements.type.value = "expense";
   document.querySelectorAll(".type-option").forEach(option => option.classList.toggle("active", option.dataset.type === "expense"));
   closeModal();
-  if (supabaseSession) {
-    try {
-      await saveCloudNotification("Transaksi disimpan");
-      await sendPushToDevices("Transaksi disimpan");
-      showToast("Transaksi berhasil disimpan.");
-    } catch (error) {
-      showToast(`Transaksi tersimpan, notifikasi gagal: ${error.message}`);
-    }
-  } else {
-    recordLocalNotification("Transaksi disimpan");
-    showToast("Transaksi berhasil disimpan.");
-  }
+  recordLocalNotification("Transaksi disimpan");
+  showToast("Transaksi berhasil disimpan.");
   await evaluateLowBalanceAlerts();
 });
 document.querySelectorAll(".filter-tab").forEach(button => button.addEventListener("click", () => {
@@ -951,30 +825,12 @@ document.querySelector("#all-transactions").addEventListener("click", async even
   if (!button) return;
   const transaction = state.transactions.find(item => item.id === button.dataset.delete);
   if (!transaction) return;
-  if (supabaseSession) {
-    try {
-      await cloudRequest(`transactions?id=eq.${encodeURIComponent(transaction.id)}`, { method: "DELETE", headers: { Prefer: "return=minimal" } });
-    } catch (error) {
-      showToast(`Transaksi gagal dihapus: ${error.message}`);
-      return;
-    }
-  }
   state.transactions = state.transactions.filter(item => item.id !== button.dataset.delete);
   persist();
   renderSummary();
   renderTransactions();
-  if (supabaseSession) {
-    try {
-      await saveCloudNotification("Transaksi dihapus");
-      await sendPushToDevices("Transaksi dihapus");
-      showToast("Transaksi dihapus.");
-    } catch (error) {
-      showToast(`Transaksi dihapus, notifikasi gagal: ${error.message}`);
-    }
-  } else {
-    recordLocalNotification("Transaksi dihapus");
-    showToast("Transaksi dihapus.");
-  }
+  recordLocalNotification("Transaksi dihapus");
+  showToast("Transaksi dihapus.");
   await evaluateLowBalanceAlerts();
 });
 document.querySelector("#toggle-balance").addEventListener("click", event => {
@@ -1022,15 +878,7 @@ document.querySelector("#notification-trigger").addEventListener("click", () => 
   popover.classList.toggle("hidden");
   document.querySelector("#notification-trigger").setAttribute("aria-expanded", String(!popover.classList.contains("hidden")));
 });
-document.querySelector("#notifications-read-all").addEventListener("click", async () => {
-  if (supabaseSession) {
-    try {
-      await cloudRequest("notifications?read=eq.false", { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ read: true }) });
-    } catch (error) {
-      showToast(`Notifikasi gagal diperbarui: ${error.message}`);
-      return;
-    }
-  }
+document.querySelector("#notifications-read-all").addEventListener("click", () => {
   state.notifications.forEach(item => item.read = true);
   persist();
   renderNotifications();
@@ -1044,128 +892,6 @@ document.addEventListener("click", event => {
   if (!path.includes(document.querySelector(".notification-control"))) {
     document.querySelector("#notification-popover").classList.add("hidden");
     document.querySelector("#notification-trigger").setAttribute("aria-expanded", "false");
-  }
-});
-document.querySelector("#save-supabase-config").addEventListener("click", () => {
-  const url = document.querySelector("#supabase-url").value.trim().replace(/\/+$/, "");
-  const anonKey = document.querySelector("#supabase-anon-key").value.trim();
-  const vapidPublicKey = document.querySelector("#supabase-vapid-public-key").value.trim();
-  try {
-    const parsedUrl = new URL(url);
-    if (!["https:", "http:"].includes(parsedUrl.protocol) || (parsedUrl.protocol === "http:" && !["localhost", "127.0.0.1"].includes(parsedUrl.hostname)) || !anonKey) throw new Error();
-  } catch {
-    showToast("Masukkan URL proyek dan anon/public key Supabase yang valid.");
-    return;
-  }
-  if (vapidPublicKey) {
-    try {
-      const key = pushKeyBytes(vapidPublicKey);
-      if (key.length !== 65 || key[0] !== 4) throw new Error();
-    } catch {
-      showToast("Kunci publik VAPID tidak valid.");
-      return;
-    }
-  }
-  supabaseConfig = { url, anonKey, vapidPublicKey };
-  localStorage.setItem(SUPABASE_CONFIG_KEY, JSON.stringify(supabaseConfig));
-  updateDatabaseStatus();
-  showToast("Konfigurasi Supabase disimpan.");
-});
-document.querySelector("#clear-supabase-config").addEventListener("click", () => {
-  if (supabaseSession) return;
-  localStorage.removeItem(SUPABASE_CONFIG_KEY);
-  supabaseConfig = null;
-  updateDatabaseStatus();
-});
-async function authenticate(mode) {
-  const form = document.querySelector("#auth-form");
-  if (!form.reportValidity()) return;
-  const email = document.querySelector("#auth-email").value.trim();
-  const password = document.querySelector("#auth-password").value;
-  const button = document.querySelector(mode === "login" ? "#sign-in" : "#sign-up");
-  button.disabled = true;
-  try {
-    const result = await supabaseRequest(mode === "login" ? "auth/v1/token?grant_type=password" : "auth/v1/signup", {
-      method: "POST",
-      token: supabaseConfig.anonKey,
-      body: JSON.stringify({ email, password })
-    });
-    if (!result.access_token) {
-      document.querySelector("#auth-message").textContent = "Periksa email untuk mengonfirmasi akun, lalu masuk.";
-      return;
-    }
-    supabaseSession = { ...result, expires_at: Date.now() + Number(result.expires_in || 3600) * 1000 };
-    localStorage.setItem(SUPABASE_SESSION_KEY, JSON.stringify(supabaseSession));
-    document.querySelector("#auth-message").textContent = "";
-    updateDatabaseStatus("Mengambil data akun...");
-    await loadCloudState();
-    showToast(mode === "login" ? "Berhasil masuk." : "Akun berhasil dibuat.");
-  } catch (error) {
-    updateDatabaseStatus(`Koneksi gagal • ${error.message}`);
-    showToast(`Autentikasi gagal: ${error.message}`);
-  } finally {
-    button.disabled = false;
-  }
-}
-document.querySelector("#sign-in").addEventListener("click", () => authenticate("login"));
-document.querySelector("#sign-up").addEventListener("click", () => authenticate("signup"));
-document.querySelector("#sign-out").addEventListener("click", async () => {
-  const button = document.querySelector("#sign-out");
-  button.disabled = true;
-  try {
-    await removeCurrentPushSubscription();
-  } catch (error) {
-    showToast(`Keluar dibatalkan karena push belum dapat dinonaktifkan: ${error.message}`);
-    button.disabled = false;
-    return;
-  }
-  try {
-    if (supabaseSession?.access_token) await supabaseRequest("auth/v1/logout", { method: "POST", token: supabaseSession.access_token });
-  } catch (error) {
-    showToast(`Sesi lokal ditutup, tetapi server menolak logout: ${error.message}`);
-  }
-  supabaseSession = null;
-  localStorage.removeItem(SUPABASE_SESSION_KEY);
-  state = loadState();
-  renderSummary();
-  renderTransactions();
-  renderNotifications();
-  updateDatabaseStatus();
-  button.disabled = false;
-});
-document.querySelector("#upload-local-data").addEventListener("click", async event => {
-  const button = event.currentTarget;
-  const userId = supabaseSession?.user?.id;
-  if (!userId) return;
-  button.disabled = true;
-  try {
-    if (localStateBeforeCloud.transactions.length) {
-      await cloudRequest("transactions?on_conflict=id", {
-        method: "POST",
-        headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
-        body: JSON.stringify(localStateBeforeCloud.transactions.map(item => ({ ...item, user_id: userId })))
-      });
-    }
-    await cloudRequest("budgets?on_conflict=user_id,category", {
-      method: "POST",
-      headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
-      body: JSON.stringify([
-        ...Object.entries(localStateBeforeCloud.budgets).map(([category, amount]) => ({ user_id: userId, category, amount })),
-        ...(localStateBeforeCloud.monthlyBudget ? [{ user_id: userId, category: TOTAL_BUDGET_CATEGORY, amount: localStateBeforeCloud.monthlyBudget }] : []),
-        ...(localStateBeforeCloud.netBalanceThreshold ? [{ user_id: userId, category: NET_BALANCE_THRESHOLD_CATEGORY, amount: localStateBeforeCloud.netBalanceThreshold }] : [])
-      ])
-    });
-    await cloudRequest("profiles?on_conflict=user_id", {
-      method: "POST",
-      headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
-      body: JSON.stringify({ user_id: userId, display_name: localStateBeforeCloud.profile.name, email: localStateBeforeCloud.profile.email, avatar: localStateBeforeCloud.profile.avatar })
-    });
-    await loadCloudState();
-    showToast("Data perangkat berhasil dikirim ke akun.");
-  } catch (error) {
-    showToast(`Data belum berhasil dikirim: ${error.message}`);
-  } finally {
-    button.disabled = false;
   }
 });
 let pendingAvatar = null;
@@ -1229,18 +955,6 @@ document.querySelector("#profile-form").addEventListener("submit", async event =
     email: form.elements.email.value.trim(),
     avatar: pendingAvatar === null ? state.profile.avatar : pendingAvatar
   };
-  if (supabaseSession) {
-    try {
-      await cloudRequest("profiles?on_conflict=user_id", {
-        method: "POST",
-        headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
-        body: JSON.stringify({ user_id: supabaseSession.user.id, display_name: profile.name, email: profile.email, avatar: profile.avatar })
-      });
-    } catch (error) {
-      showToast(`Profil gagal disinkronkan: ${error.message}`);
-      return;
-    }
-  }
   state.profile = profile;
   persist();
   pendingAvatar = null;
@@ -1273,18 +987,6 @@ document.querySelector("#total-budget-form").addEventListener("submit", async ev
     showToast(error.message);
     return;
   }
-  if (supabaseSession) {
-    try {
-      await cloudRequest("budgets?on_conflict=user_id,category", {
-        method: "POST",
-        headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
-        body: JSON.stringify({ user_id: supabaseSession.user.id, category: TOTAL_BUDGET_CATEGORY, amount })
-      });
-    } catch (error) {
-      showToast(`Total anggaran gagal disinkronkan: ${error.message}`);
-      return;
-    }
-  }
   state.monthlyBudget = amount;
   persist();
   renderBudgets();
@@ -1292,7 +994,7 @@ document.querySelector("#total-budget-form").addEventListener("submit", async ev
   showToast("Total anggaran bulanan berhasil disimpan.");
   await evaluateLowBalanceAlerts();
 });
-document.querySelector("#budget-form").addEventListener("submit", async event => {
+document.querySelector("#budget-form").addEventListener("submit", event => {
   event.preventDefault();
   const form = event.currentTarget;
   const category = form.elements.category.value;
@@ -1305,18 +1007,6 @@ document.querySelector("#budget-form").addEventListener("submit", async event =>
     showToast(error.message);
     return;
   }
-  if (supabaseSession) {
-    try {
-      await cloudRequest("budgets?on_conflict=user_id,category", {
-        method: "POST",
-        headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
-        body: JSON.stringify({ user_id: supabaseSession.user.id, category, amount })
-      });
-    } catch (error) {
-      showToast(`Anggaran gagal disinkronkan: ${error.message}`);
-      return;
-    }
-  }
   state.budgets[category] = amount;
   persist();
   renderBudgets();
@@ -1327,10 +1017,8 @@ document.querySelector("#budget-form").addEventListener("submit", async event =>
 if ("serviceWorker" in navigator && location.protocol.startsWith("http")) {
   window.addEventListener("load", () => navigator.serviceWorker.register("./sw.js").catch(error => console.warn("Service worker tidak dapat didaftarkan.", error)));
 }
-if (supabaseConfig?.url && supabaseConfig?.anonKey && supabaseSession?.access_token) {
-  updateDatabaseStatus("Mengambil data akun...");
-  loadCloudState().catch(error => {
-    updateDatabaseStatus(`Sinkronisasi gagal • ${error.message}`);
-    showToast(`Data akun gagal dimuat: ${error.message}`);
-  });
-} else evaluateLowBalanceAlerts();
+if (localStorage.getItem(DEVICE_LOCKED_KEY) === "true" && getDevicePin()) showAppLock();
+else {
+  if (localStorage.getItem(DEVICE_LOCKED_KEY) === "true") localStorage.removeItem(DEVICE_LOCKED_KEY);
+  evaluateLowBalanceAlerts();
+}
