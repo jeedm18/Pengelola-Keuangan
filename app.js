@@ -23,6 +23,7 @@ let exchangeRate;
 let exchangeRateDate = null;
 let activeFilter = "all";
 let chartPeriodMonths = 6;
+let reportPeriod = "year";
 let calendarMonth = new Date(today.getFullYear(), today.getMonth(), 1);
 let selectedCalendarDate = dateISO();
 let balanceHidden = false;
@@ -104,9 +105,10 @@ function loadState() {
   try {
     const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
     if (saved && Array.isArray(saved.transactions) && saved.budgets) {
+      const savedState = { ...saved };
+      delete savedState.monthlyBudget;
       return {
-        ...saved,
-        monthlyBudget: Number.isFinite(Number(saved.monthlyBudget)) && Number(saved.monthlyBudget) > 0 ? Number(saved.monthlyBudget) : null,
+        ...savedState,
         netBalanceThreshold: Number.isFinite(Number(saved.netBalanceThreshold)) && Number(saved.netBalanceThreshold) > 0 ? Number(saved.netBalanceThreshold) : null,
         notifications: Array.isArray(saved.notifications) ? saved.notifications : [],
         profile: {
@@ -122,7 +124,6 @@ function loadState() {
     if (legacy && Array.isArray(legacy.transactions) && legacy.budgets) {
       const migrated = {
         ...legacy,
-        monthlyBudget: null,
         netBalanceThreshold: null,
         notifications: [],
         profile: { name: "Pengguna Trackly", email: "", avatar: "" },
@@ -134,10 +135,16 @@ function loadState() {
   } catch (error) {
     console.warn("Data tersimpan tidak dapat dibaca; menggunakan data awal.", error);
   }
-  return { transactions: [], budgets: { ...defaultBudgets }, monthlyBudget: null, netBalanceThreshold: null, notifications: [], profile: { name: "Pengguna Trackly", email: "", avatar: "" }, currency: preferredCurrency() || "IDR" };
+  return { transactions: [], budgets: { ...defaultBudgets }, netBalanceThreshold: null, notifications: [], profile: { name: "Pengguna Trackly", email: "", avatar: "" }, currency: preferredCurrency() || "IDR" };
 }
 function persist() {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+}
+function getTotalBudget() {
+  return Object.values(state.budgets).reduce((total, limit) => {
+    const amount = Number(limit);
+    return total + (Number.isFinite(amount) && amount > 0 ? amount : 0);
+  }, 0);
 }
 function hasCurrentMonthAlert(prefix) {
   return state.notifications.some(item => {
@@ -163,8 +170,9 @@ async function evaluateLowBalanceAlerts() {
   const expense = items.filter(item => item.type === "expense").reduce((sum, item) => sum + Number(item.amount), 0);
   const period = new Intl.DateTimeFormat("id-ID", { month: "long", year: "numeric" }).format(today);
   const budgetPrefix = "Peringatan anggaran menipis:";
-  if (state.monthlyBudget > 0 && expense > 0 && state.monthlyBudget - expense <= state.monthlyBudget * 0.1 && !hasCurrentMonthAlert(budgetPrefix)) {
-    const remaining = Math.max(0, state.monthlyBudget - expense);
+  const monthlyBudget = getTotalBudget();
+  if (monthlyBudget > 0 && expense > 0 && monthlyBudget - expense <= monthlyBudget * 0.1 && !hasCurrentMonthAlert(budgetPrefix)) {
+    const remaining = Math.max(0, monthlyBudget - expense);
     await createAlertNotification(`${budgetPrefix} sisa anggaran ${money(remaining)} untuk ${period}.`);
   }
   const balancePrefix = "Peringatan saldo bersih:";
@@ -367,7 +375,6 @@ function populateCurrencyOptions() {
 function updateCurrencyControls() {
   document.querySelector("#currency-prefix").textContent = currencySymbol();
   document.querySelector("#budget-currency-prefix").textContent = currencySymbol();
-  document.querySelector("#total-budget-currency-prefix").textContent = currencySymbol();
   document.querySelector("#threshold-currency-prefix").textContent = currencySymbol();
   renderNotificationSettings();
   renderSummary();
@@ -520,14 +527,13 @@ function renderNotifications() {
 function renderBudgets(items = monthTransactions()) {
   const expenseTotals = {};
   items.filter(item => item.type === "expense").forEach(item => expenseTotals[item.category] = (expenseTotals[item.category] || 0) + Number(item.amount));
-  const totalBudget = state.monthlyBudget;
+  const totalBudget = getTotalBudget();
   const hasTotalBudget = Number.isFinite(totalBudget) && totalBudget > 0;
   const spent = Object.values(expenseTotals).reduce((sum, amount) => sum + amount, 0);
   document.querySelector("#budget-limit").textContent = hasTotalBudget ? money(totalBudget) : "Belum diatur";
   document.querySelector("#budget-spent").textContent = money(spent);
   document.querySelector("#budget-remaining").textContent = hasTotalBudget ? money(Math.max(0, totalBudget - spent)) : "—";
-  document.querySelector("#budget-used-caption").textContent = hasTotalBudget ? `${Math.round(spent / totalBudget * 100)}% dari anggaran` : "Atur total sebelum mencatat transaksi";
-  document.querySelector("#edit-total-budget").textContent = hasTotalBudget ? "Ubah total" : "Atur total";
+  document.querySelector("#budget-used-caption").textContent = hasTotalBudget ? `${Math.round(spent / totalBudget * 100)}% dari total anggaran kategori` : "Atur anggaran kategori untuk menghitung total";
   document.querySelector("#budget-month").textContent = new Intl.DateTimeFormat("id-ID", { month: "long", year: "numeric" }).format(today);
   document.querySelector("#budget-list").innerHTML = Object.entries(state.budgets).map(([category, limit]) => {
     const used = expenseTotals[category] || 0;
@@ -537,23 +543,74 @@ function renderBudgets(items = monthTransactions()) {
   }).join("");
 }
 function renderReports() {
-  const yearItems = state.transactions.filter(item => new Date(`${item.date}T00:00:00`).getFullYear() === today.getFullYear());
-  const income = yearItems.filter(item => item.type === "income").reduce((sum, item) => sum + Number(item.amount), 0);
-  const expense = yearItems.filter(item => item.type === "expense").reduce((sum, item) => sum + Number(item.amount), 0);
+  const endDate = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+  let startDate;
+  let periodLabel;
+  let chartGranularity = "day";
+  switch (reportPeriod) {
+    case "7days":
+      startDate = new Date(endDate);
+      startDate.setDate(startDate.getDate() - 6);
+      periodLabel = "7 hari terakhir";
+      break;
+    case "30days":
+      startDate = new Date(endDate);
+      startDate.setDate(startDate.getDate() - 29);
+      periodLabel = "30 hari terakhir";
+      break;
+    default:
+      const previousYear = endDate.getFullYear() - 1;
+      const lastDayOfPreviousYearMonth = new Date(previousYear, endDate.getMonth() + 1, 0).getDate();
+      startDate = new Date(previousYear, endDate.getMonth(), Math.min(endDate.getDate(), lastDayOfPreviousYearMonth));
+      periodLabel = "1 tahun terakhir";
+      chartGranularity = "month";
+  }
+  const periodItems = state.transactions.filter(item => {
+    const date = new Date(`${item.date}T00:00:00`);
+    return date >= startDate && date <= endDate;
+  });
+  const income = periodItems.filter(item => item.type === "income").reduce((sum, item) => sum + Number(item.amount), 0);
+  const expense = periodItems.filter(item => item.type === "expense").reduce((sum, item) => sum + Number(item.amount), 0);
   document.querySelector("#report-income").textContent = money(income);
   document.querySelector("#report-expense").textContent = money(expense);
   document.querySelector("#report-net").textContent = money(income - expense);
-  const months = Array.from({ length: 12 }, (_, month) => {
-    const items = yearItems.filter(item => new Date(`${item.date}T00:00:00`).getMonth() === month);
-    return [items.filter(item => item.type === "income").reduce((sum, item) => sum + Number(item.amount), 0), items.filter(item => item.type === "expense").reduce((sum, item) => sum + Number(item.amount), 0)];
+  document.querySelector("#report-income-period").textContent = periodLabel;
+  document.querySelector("#report-expense-period").textContent = periodLabel;
+  document.querySelector("#report-chart-title").textContent = chartGranularity === "month" ? "Ringkasan bulanan" : "Ringkasan harian";
+  const buckets = [];
+  if (chartGranularity === "month") {
+    for (const date = new Date(startDate.getFullYear(), startDate.getMonth(), 1); date <= endDate; date.setMonth(date.getMonth() + 1)) {
+      buckets.push({
+        key: `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`,
+        label: new Intl.DateTimeFormat("id-ID", { month: "short", year: "2-digit" }).format(date)
+      });
+    }
+  } else {
+    for (const date = new Date(startDate); date <= endDate; date.setDate(date.getDate() + 1)) {
+      buckets.push({ key: localDateISO(date), label: new Intl.DateTimeFormat("id-ID", { day: "numeric", month: "short" }).format(date) });
+    }
+  }
+  const bucketTotals = buckets.map(bucket => {
+    const items = periodItems.filter(item => chartGranularity === "month"
+      ? item.date.startsWith(bucket.key)
+      : item.date === bucket.key);
+    return {
+      label: bucket.label,
+      income: items.filter(item => item.type === "income").reduce((sum, item) => sum + Number(item.amount), 0),
+      expense: items.filter(item => item.type === "expense").reduce((sum, item) => sum + Number(item.amount), 0)
+    };
   });
-  const max = Math.max(1, ...months.flat());
-  document.querySelector("#report-bars").innerHTML = months.map(([inc, exp], index) => `<div class="report-month"><i style="height:${Math.max(2, inc / max * 100)}%"></i><i style="height:${Math.max(2, exp / max * 100)}%"></i><span>${new Intl.DateTimeFormat("id-ID", { month: "short" }).format(new Date(today.getFullYear(), index, 1))}</span></div>`).join("");
+  const max = Math.max(1, ...bucketTotals.flatMap(bucket => [bucket.income, bucket.expense]));
+  const denseChart = bucketTotals.length > 14;
+  document.querySelector("#report-bars").innerHTML = bucketTotals.map((bucket, index) => {
+    const label = denseChart && index % 2 ? "" : bucket.label;
+    return `<div class="report-month${denseChart ? " dense" : ""}" style="width:${100 / bucketTotals.length}%"><i style="height:${Math.max(2, bucket.income / max * 100)}%"></i><i style="height:${Math.max(2, bucket.expense / max * 100)}%"></i><span>${label}</span></div>`;
+  }).join("");
   const categoryTotals = {};
-  yearItems.filter(item => item.type === "expense").forEach(item => categoryTotals[item.category] = (categoryTotals[item.category] || 0) + Number(item.amount));
+  periodItems.filter(item => item.type === "expense").forEach(item => categoryTotals[item.category] = (categoryTotals[item.category] || 0) + Number(item.amount));
   const categories = Object.entries(categoryTotals).sort((a, b) => b[1] - a[1]).slice(0, 5);
   const highest = categories[0]?.[1] || 1;
-  document.querySelector("#report-categories").innerHTML = categories.length ? categories.map(([category, amount]) => `<div><div class="report-category-head"><span>${escapeHTML(category)}</span><strong>${money(amount, true)}</strong></div><div class="report-category-track"><i style="width:${amount / highest * 100}%"></i></div></div>`).join("") : `<div class="empty-state"><p>Belum ada data pengeluaran tahun ini.</p></div>`;
+  document.querySelector("#report-categories").innerHTML = categories.length ? categories.map(([category, amount]) => `<div><div class="report-category-head"><span>${escapeHTML(category)}</span><strong>${money(amount, true)}</strong></div><div class="report-category-track"><i style="width:${amount / highest * 100}%"></i></div></div>`).join("") : `<div class="empty-state"><p>Belum ada data pengeluaran untuk ${escapeHTML(periodLabel.toLowerCase())}.</p></div>`;
 }
 function navigate(page) {
   document.querySelectorAll(".page-view").forEach(view => view.classList.toggle("active", view.id === `page-${page}`));
@@ -573,7 +630,6 @@ function showToast(message) {
 }
 const modal = document.querySelector("#transaction-modal");
 const budgetModal = document.querySelector("#budget-modal");
-const totalBudgetModal = document.querySelector("#total-budget-modal");
 const devicePinModal = document.querySelector("#device-pin-modal");
 function openDevicePinModal() {
   const configured = Boolean(getDevicePin());
@@ -627,25 +683,9 @@ function closeBudgetModal() {
   budgetModal.classList.remove("open");
   budgetModal.setAttribute("aria-hidden", "true");
 }
-function openTotalBudgetModal() {
-  if (exchangeRate === null) {
-    showToast("Kurs mata uang belum tersedia.");
-    return;
-  }
-  const form = document.querySelector("#total-budget-form");
-  form.elements.amount.value = state.monthlyBudget ? inputAmountFromBase(state.monthlyBudget) : "";
-  totalBudgetModal.classList.add("open");
-  totalBudgetModal.setAttribute("aria-hidden", "false");
-  setTimeout(() => form.elements.amount.focus(), 30);
-}
-function closeTotalBudgetModal() {
-  totalBudgetModal.classList.remove("open");
-  totalBudgetModal.setAttribute("aria-hidden", "true");
-}
 function requireMonthlyBudget() {
-  if (Number.isFinite(state.monthlyBudget) && state.monthlyBudget > 0) return true;
-  showToast("Atur total anggaran bulanan sebelum mencatat pemasukan atau pengeluaran.");
-  openTotalBudgetModal();
+  if (getTotalBudget() > 0) return true;
+  showToast("Atur anggaran kategori sebelum mencatat pemasukan atau pengeluaran.");
   return false;
 }
 
@@ -667,6 +707,10 @@ document.querySelector("#currency-select").addEventListener("change", event => c
 document.querySelector("#chart-period").addEventListener("change", event => {
   chartPeriodMonths = Number(event.currentTarget.value);
   renderChart();
+});
+document.querySelector("#report-period").addEventListener("change", event => {
+  reportPeriod = event.currentTarget.value;
+  renderReports();
 });
 document.querySelector("#device-lock-button").addEventListener("click", lockApplication);
 document.querySelector("#change-device-pin").addEventListener("click", openDevicePinModal);
@@ -769,11 +813,7 @@ modal.addEventListener("click", event => { if (event.target === modal) closeModa
 document.querySelector("#close-budget-modal").addEventListener("click", closeBudgetModal);
 document.querySelector("#cancel-budget-modal").addEventListener("click", closeBudgetModal);
 budgetModal.addEventListener("click", event => { if (event.target === budgetModal) closeBudgetModal(); });
-document.querySelector("#edit-total-budget").addEventListener("click", openTotalBudgetModal);
-document.querySelector("#close-total-budget-modal").addEventListener("click", closeTotalBudgetModal);
-document.querySelector("#cancel-total-budget-modal").addEventListener("click", closeTotalBudgetModal);
-totalBudgetModal.addEventListener("click", event => { if (event.target === totalBudgetModal) closeTotalBudgetModal(); });
-document.addEventListener("keydown", event => { if (event.key === "Escape") { closeModal(); closeBudgetModal(); closeTotalBudgetModal(); closeDevicePinModal(); } });
+document.addEventListener("keydown", event => { if (event.key === "Escape") { closeModal(); closeBudgetModal(); closeDevicePinModal(); } });
 document.querySelectorAll(".type-option").forEach(button => button.addEventListener("click", () => {
   document.querySelectorAll(".type-option").forEach(option => option.classList.toggle("active", option === button));
   document.querySelector("#transaction-form").elements.type.value = button.dataset.type;
@@ -972,27 +1012,6 @@ document.querySelector("#edit-budgets").addEventListener("click", () => {
   form.elements.amount.value = inputAmountFromBase(state.budgets[form.elements.category.value] || 0);
   budgetModal.classList.add("open");
   budgetModal.setAttribute("aria-hidden", "false");
-});
-document.querySelector("#total-budget-form").addEventListener("submit", async event => {
-  event.preventDefault();
-  const displayAmount = Number(event.currentTarget.elements.amount.value);
-  if (!Number.isFinite(displayAmount) || displayAmount <= 0) {
-    showToast("Masukkan total anggaran yang valid.");
-    return;
-  }
-  let amount;
-  try {
-    amount = baseAmountFromInput(displayAmount);
-  } catch (error) {
-    showToast(error.message);
-    return;
-  }
-  state.monthlyBudget = amount;
-  persist();
-  renderBudgets();
-  closeTotalBudgetModal();
-  showToast("Total anggaran bulanan berhasil disimpan.");
-  await evaluateLowBalanceAlerts();
 });
 document.querySelector("#budget-form").addEventListener("submit", event => {
   event.preventDefault();
